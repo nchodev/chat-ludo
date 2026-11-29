@@ -18,7 +18,7 @@ type IconComponent = ComponentType<{ size?: number; className?: string }>;
 
 /** The player's level, statistics, daily challenges and badges. */
 export function ProfileView() {
-  const { profile, session, rank } = useProfile();
+  const { profile, session, rank, premiumCoins } = useProfile();
   const { t } = useLang();
   const { unread: supportUnread } = useSupport();
   const referral = useReferralRules();
@@ -113,7 +113,9 @@ export function ProfileView() {
         <span className="min-w-0 flex-1">
           <span className="block text-[16px] font-medium">{t('Portefeuille', 'Wallet')}</span>
           <span className="flex items-center gap-1.5 text-[13px] text-[#8696a0]">
-            <CoinAmount value={profile.coins} size={13} /> · {t('historique des gains, mises et achats', 'winnings, stakes and purchases')}
+            <CoinAmount value={profile.coins} size={13} />
+            {session && <CoinAmount value={premiumCoins} premium size={13} />}
+            <span className="truncate">· {t('historique des gains, mises et achats', 'winnings, stakes and purchases')}</span>
           </span>
         </span>
         <Icon.ChevronRight className="shrink-0 text-[#8696a0]" />

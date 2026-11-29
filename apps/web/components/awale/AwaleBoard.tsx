@@ -1,8 +1,9 @@
 'use client';
 
-import { memo } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import type { AwaleMove, Side } from '@ludo/engine';
 import { tr } from '@/lib/i18n';
+import { sfx } from '@/lib/sound';
 
 /** Fixed spots of the first seeds in a pit, in % of the pit; more seeds pile up on the same spots. */
 const SPOTS: [number, number][] = [
@@ -57,6 +58,19 @@ export const AwaleBoard = memo(function AwaleBoard({ pits, legalMoves, lastMove,
     if (!sownOrder.has(pit)) sownOrder.set(pit, i);
   });
   const moveKey = lastMove ? `${lastMove.side}${lastMove.pit}${lastMove.sown.length}` : '';
+
+  // Sound follows the sowing wave (70 ms per pit), then the capture flash. Not on first display.
+  const shownFirst = useRef<string | null>(moveKey);
+  useEffect(() => {
+    if (shownFirst.current === moveKey) return;
+    shownFirst.current = null;
+    if (!lastMove) return;
+    const timers = lastMove.sown.slice(0, 24).map((_, i) => setTimeout(() => sfx.seed(i), i * 70));
+    if (lastMove.seeds > 0) timers.push(setTimeout(() => sfx.harvest(lastMove.seeds), Math.max(lastMove.sown.length * 70 + 120, 850)));
+    return () => timers.forEach(clearTimeout);
+    // `lastMove` is fully described by `moveKey`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moveKey]);
 
   const cell = (pit: number) => {
     const count = pits[pit];

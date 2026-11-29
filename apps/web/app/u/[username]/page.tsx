@@ -28,6 +28,12 @@ export default function PlayerPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  // Opened from a conversation: the back button returns to it.
+  const [backChat, setBackChat] = useState<string | null>(null);
+  useEffect(() => {
+    const key = new URLSearchParams(window.location.search).get('retour');
+    if (key && key.length <= 64) setBackChat(key);
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -60,7 +66,10 @@ export default function PlayerPage() {
 
   return (
     <div className="min-h-dvh bg-[#0b141a] text-[#e9edef]">
-      <AppBar title={tr('Profil', 'Profile')} subtitle={tr('Joueur LuChat', 'LuChat player')} backHref="/?tab=friends" backText={tr('Amis', 'Friends')} backLabel={tr('Retour aux amis', 'Back to friends')} />
+      <AppBar title={tr('Profil', 'Profile')} subtitle={tr('Joueur LuChat', 'LuChat player')} backHref={backChat ? `/?chat=${encodeURIComponent(backChat)}` : '/?tab=friends'}
+        backText={backChat ? tr('Discussion', 'Chat') : tr('Amis', 'Friends')}
+        backLabel={backChat ? tr('Retour à la discussion', 'Back to the chat') : tr('Retour aux amis', 'Back to friends')}
+      />
       <main className="mx-auto flex max-w-lg flex-col gap-4 px-4 pt-6 pb-12">
         {error === 'notfound' ? (
           <section className="flex flex-col items-center pt-8 text-center">

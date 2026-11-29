@@ -50,7 +50,7 @@ export function useAnimatedPawns(state: GameState) {
     const timers = path.map((pos, i) =>
       setTimeout(() => {
         setStep({ key: moveKey, pos });
-        sfx.step();
+        sfx.step(i);
       }, i * STEP_MS),
     );
     timers.push(

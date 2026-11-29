@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import {
   Fragment,
   useEffect,
@@ -1325,13 +1326,17 @@ export function ChatThread({
                 </span>
               </button>
             ) : (
-              <>
+              <Link
+                href={`/u/${encodeURIComponent(friend)}?retour=${encodeURIComponent(friend)}`}
+                className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg text-left active:bg-white/5"
+                aria-label={`Voir le profil de ${friend}`}
+              >
                 <Avatar name={friend} size={38} />
-                <div className="min-w-0 flex-1 pl-1.5">
+                <span className="min-w-0 flex-1 pl-1.5">
                   <h2 className="truncate text-[16.5px] leading-tight font-medium">{friend}</h2>
                   <p className={`truncate text-[12.5px] leading-tight ${typing ? 'text-[#25d366]' : 'text-[#8696a0]'}`}>{status}</p>
-                </div>
-              </>
+                </span>
+              </Link>
             )}
             {!group && (
             <button

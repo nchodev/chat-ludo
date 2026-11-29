@@ -58,19 +58,30 @@ export function CoinAmount({
   );
 }
 
-/** Current balance, linking to the shop. */
+/** Current balances: Free coins (linking to the shop) and, once signed in, Premium coins (linking to the wallet). */
 export function CoinBadge() {
-  const { profile, ready } = useProfile();
+  const { profile, ready, session, premiumCoins } = useProfile();
   const coins = ready ? profile.coins : 0;
   const { t } = useLang();
   return (
-    <Link
-      href="/boutique"
-      className="inline-flex items-center gap-2 rounded-full bg-white/10 py-1 pr-3 pl-1 text-sm transition active:scale-95"
-      aria-label={t(`${coins} pièces, ouvrir la boutique`, `${coins} coins, open the shop`)}
-    >
-      <CoinAmount value={coins} size={24} />
-      <Icon.Cart size={18} className="text-white/50" />
-    </Link>
+    <>
+      <Link
+        href="/boutique"
+        className="inline-flex shrink-0 items-center gap-2 rounded-full bg-white/10 py-1 pr-3 pl-1 text-sm transition active:scale-95"
+        aria-label={t(`${coins} pièces, ouvrir la boutique`, `${coins} coins, open the shop`)}
+      >
+        <CoinAmount value={coins} size={24} />
+        <Icon.Cart size={18} className="text-white/50" />
+      </Link>
+      {ready && session && (
+        <Link
+          href="/portefeuille"
+          className="inline-flex shrink-0 items-center rounded-full bg-white/10 py-1 pr-3 pl-1 text-sm transition active:scale-95"
+          aria-label={t(`${premiumCoins} pièces Premium, ouvrir le portefeuille`, `${premiumCoins} Premium coins, open the wallet`)}
+        >
+          <CoinAmount value={premiumCoins} premium size={24} />
+        </Link>
+      )}
+    </>
   );
 }

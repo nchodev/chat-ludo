@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME, type GroupView } from '@ludo/engine';
 import {
@@ -325,12 +326,13 @@ export function GroupInfoSheet({
             {members.map((m) => {
               const isMe = m.username === me;
               const canManage = amAdmin && !isMe;
+              const canOpen = !isMe;
               const expanded = member === m.username;
               return (
                 <li key={m.username}>
                   <button
                     type="button"
-                    disabled={!canManage}
+                    disabled={!canOpen}
                     onClick={() => setMember(expanded ? null : m.username)}
                     className="flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left enabled:active:bg-white/5"
                   >
@@ -340,7 +342,14 @@ export function GroupInfoSheet({
                   </button>
                   {expanded && (
                     <div className="flex gap-2 px-2 pb-2">
-                      {!m.admin && (
+                      <Link
+                        href={`/u/${encodeURIComponent(m.username)}?retour=${encodeURIComponent(group.key)}`}
+                        className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full bg-white/5 text-[13.5px] font-medium text-[#e9edef]"
+                      >
+                        <Icon.Person size={17} />
+                        Profil
+                      </Link>
+                      {canManage && !m.admin && (
                         <button
                           type="button"
                           disabled={busy}
@@ -351,7 +360,7 @@ export function GroupInfoSheet({
                           Nommer admin
                         </button>
                       )}
-                      {m.username !== group.createdBy && (
+                      {canManage && m.username !== group.createdBy && (
                         <button
                           type="button"
                           disabled={busy}

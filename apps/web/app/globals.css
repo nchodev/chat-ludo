@@ -25,6 +25,22 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* App-like feel: no text selection or long-press callout, except where the user types. */
+@layer base {
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false']) {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+}
+
 @layer components {
   .card {
     @apply rounded-3xl border border-white/10 bg-white/[0.07] shadow-xl backdrop-blur-md;

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { sfx } from '@/lib/sound';
 import { DRAUGHTS_SIZE, draughtsCoords, isKing, type DraughtsMove, type Piece, type PlayedMove } from '@ludo/engine';
 import { Icon } from '../Icons';
 import { tr } from '@/lib/i18n';
@@ -70,8 +71,15 @@ export function DraughtsBoard({ board, ids, legalMoves, lastMove, flipped = fals
     const tick = () => {
       step += 1;
       setAnim((a) => (a && a.key === moveKey ? { ...a, step } : a));
+      // Capture k fades once the piece is past it (step k + 2): that is when it "pops".
+      if (step >= 2 && step - 2 < lastMove.captures.length) sfx.knock(step - 2);
+      else if (step <= lastMove.path.length) sfx.slide();
       if (step <= lastMove.path.length) timers.push(setTimeout(tick, STEP_MS));
-      else setAnim(null);
+      else {
+        setAnim(null);
+        if (lastMove.promoted) sfx.promote();
+        else if (lastMove.captures.length > 0) sfx.cheer(0.25);
+      }
     };
     timers.push(setTimeout(tick, 20));
     return () => timers.forEach(clearTimeout);
