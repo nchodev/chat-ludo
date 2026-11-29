@@ -30,6 +30,7 @@ import {
   waveConfigured,
   type PaymentProvider,
 } from './payments';
+import { readMedia } from './media-store';
 import { announce } from './notify';
 import { RateLimiter, cleanText } from './security';
 
@@ -534,13 +535,13 @@ export function registerAdminRoutes(runtime: AdminRuntime) {
     },
 
     /** A photo shown around a report: only within that report's context, never any private photo. */
-    'GET /api/admin/report/image': (req) => {
+    'GET /api/admin/report/image': async (req) => {
       requireAdmin(req);
       const id = intField(query(req).get('report'), 'Signalement');
       const messageId = intField(query(req).get('id'), 'Message');
       if (!db.reportOf(id)) throw new HttpError(404, 'Signalement introuvable.');
       const message = db.messageContext(id).find((m) => m.id === messageId);
-      const media = message?.kind === 'image' && !message.deleted ? db.getMedia(message.id) : null;
+      const media = message?.kind === 'image' && !message.deleted ? await readMedia(db.getMedia(message.id)) : null;
       if (!media) throw new HttpError(404, 'Photo introuvable.');
       return { src: `data:${media.mime};base64,${Buffer.from(media.data).toString('base64')}` };
     },

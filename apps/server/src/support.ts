@@ -14,6 +14,7 @@ import {
   requireUser,
 } from './api';
 import * as db from './db';
+import { discardUpload, putMedia, readMedia } from './media-store';
 import { notify } from './notify';
 import { RateLimiter, cleanText } from './security';
 import { playableVoice } from './voice';
@@ -90,7 +91,7 @@ async function readUpload(req: IncomingMessage, maxImage: number) {
     if (!mime) throw new HttpError(415, 'Format de photo non pris en charge (JPEG, PNG ou WebP).');
     return {
       message: { kind: 'image' as const, body: cleanText(q.get('caption'), MAX_CAPTION_LENGTH), width, height },
-      media: { mime, data },
+      media: await putMedia('support', mime, data),
     };
   }
   if (kind === 'voice') {
@@ -104,12 +105,26 @@ async function readUpload(req: IncomingMessage, maxImage: number) {
     if (data.length < 100) throw new HttpError(400, 'Message vocal vide.');
     // Converted once here, so it plays on every phone (see voice.ts).
     const audio = await playableVoice({ mime, data });
-    return { message: { kind: 'voice' as const, body: '', durationMs: Math.min(durationMs, MAX_VOICE_MS) }, media: audio };
+    return {
+      message: { kind: 'voice' as const, body: '', durationMs: Math.min(durationMs, MAX_VOICE_MS) },
+      media: await putMedia('support', audio.mime, audio.data),
+    };
   }
   throw new HttpError(400, 'Type de fichier inconnu.');
 }
 
-function sendFile(res: ServerResponse, media: { mime: string; data: Uint8Array } | null) {
+/** Saves the message with its uploaded file; the file is removed again if the message can't be saved. */
+function saveWithFile(userId: number, adminId: number | null, upload: Awaited<ReturnType<typeof readUpload>>) {
+  try {
+    return db.addSupportMessage(userId, adminId, upload.message, upload.media);
+  } catch (err) {
+    discardUpload(upload.media);
+    throw err;
+  }
+}
+
+async function sendFile(res: ServerResponse, row: db.MediaRow | null) {
+  const media = await readMedia(row);
   if (!media) throw new HttpError(404, 'Fichier introuvable.');
   res.writeHead(200, {
     'Content-Type': media.mime,
@@ -219,8 +234,7 @@ export function registerSupportRoutes() {
       const user = requireUser(req);
       limit(playerLimiter, `${ip(req)}:${user.id}`);
       limit(playerMediaLimiter, `${ip(req)}:${user.id}`);
-      const { message, media } = await readUpload(req, MAX_IMAGE_BYTES);
-      const saved = db.addSupportMessage(user.id, null, message, media);
+      const saved = saveWithFile(user.id, null, await readUpload(req, MAX_IMAGE_BYTES));
       deliver(saved, params(req).get('socketId') ?? undefined);
       return { message: supportView(saved) };
     },
@@ -229,14 +243,13 @@ export function registerSupportRoutes() {
       const user = requireUser(req);
       const message = db.getSupportMessage(idParam(params(req).get('id'), 'Message'));
       if (!message || message.userId !== user.id) throw new HttpError(404, 'Fichier introuvable.');
-      sendFile(res, db.getSupportMedia(message.id));
+      await sendFile(res, db.getSupportMedia(message.id));
     },
 
     'POST /api/admin/support/upload': async (req) => {
       const admin = requireAdmin(req);
       const user = existingUser(params(req).get('user'));
-      const { message, media } = await readUpload(req, MAX_ADMIN_IMAGE_BYTES);
-      const saved = db.addSupportMessage(user.id, admin.id, message, media);
+      const saved = saveWithFile(user.id, admin.id, await readUpload(req, MAX_ADMIN_IMAGE_BYTES));
       deliver(saved);
       return { message: adminView(saved) };
     },
@@ -245,7 +258,7 @@ export function registerSupportRoutes() {
       requireAdmin(req);
       const message = db.getSupportMessage(idParam(params(req).get('id'), 'Message'));
       if (!message) throw new HttpError(404, 'Fichier introuvable.');
-      sendFile(res, db.getSupportMedia(message.id));
+      await sendFile(res, db.getSupportMedia(message.id));
     },
   });
 }

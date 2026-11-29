@@ -56,6 +56,7 @@ import { linkPreview, normalizePreviewUrl } from './link-preview';
 import { notify } from './notify';
 import { VAPID_PUBLIC_KEY, sendPush } from './push';
 import { RateLimiter, cleanText, clientIp } from './security';
+import { MediaUnavailable, discardUpload, dropMedia, putMedia, readMedia } from './media-store';
 import { playableVoice } from './voice';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -442,7 +443,7 @@ export function reactToMessage(user: db.User, rawId: unknown, rawEmoji: unknown,
 export function moderateMessage(messageId: number) {
   const message = db.getMessage(messageId);
   if (!message) throw new HttpError(404, 'Message introuvable.');
-  if (!message.deleted) db.deleteMessageForAll(message.id);
+  if (!message.deleted) dropMedia([db.deleteMessageForAll(message.id)]);
   broadcastUpdate(message);
 }
 
@@ -466,7 +467,7 @@ export function deleteMessage(user: db.User, rawId: unknown, forAll: boolean, fr
     const groupAdmin = message.groupId !== null && !!db.groupMembership(message.groupId, user.id)?.admin;
     if (message.kind === 'system') throw new HttpError(400, 'Ce message ne peut pas être supprimé pour tous.');
     if (message.senderId !== user.id && !groupAdmin) throw new HttpError(403, 'Tu ne peux supprimer pour tous que tes propres messages.');
-    if (!message.deleted) db.deleteMessageForAll(message.id);
+    if (!message.deleted) dropMedia([db.deleteMessageForAll(message.id)]);
     broadcastUpdate(message, fromSocket);
   } else {
     db.hideMessage(message.id, user.id);
@@ -513,7 +514,8 @@ export function forwardMessage(user: db.User, rawId: unknown, rawTargets: unknow
       durationMs: original.durationMs,
       forwarded: true,
     });
-    if (media) db.storeMedia(copy.id, media.mime, media.data);
+    // The copy shares the original's file: it is removed only once no message refers to it.
+    if (media) db.storeMedia(copy.id, media);
     return broadcastNew(user, to, copy, fromSocket);
   });
 }
@@ -558,8 +560,15 @@ async function receiveImage(req: IncomingMessage) {
   const data = await readBytes(req, MAX_IMAGE_BYTES, 'Photo trop lourde.');
   const mime = imageType(data);
   if (!mime) throw new HttpError(415, 'Format de photo non pris en charge (JPEG, PNG ou WebP).');
-  const message = storeIn(user, to, { body: JSON.stringify({ width, height, caption }), kind: 'image', replyTo });
-  db.storeMedia(message.id, mime, data);
+  const stored = await putMedia('chat', mime, data);
+  let message: db.StoredMessage;
+  try {
+    message = storeIn(user, to, { body: JSON.stringify({ width, height, caption }), kind: 'image', replyTo });
+    db.storeMedia(message.id, stored);
+  } catch (err) {
+    discardUpload(stored);
+    throw err;
+  }
   return { message: broadcastNew(user, to, db.getMessage(message.id)!) };
 }
 
@@ -580,8 +589,15 @@ async function receiveVoice(req: IncomingMessage) {
   const data = await readBytes(req, MAX_VOICE_BYTES, 'Message vocal trop long.');
   if (data.length < 100) throw new HttpError(400, 'Message vocal vide.');
   const audio = await playableVoice({ mime, data });
-  const message = storeIn(user, to, { body: '', kind: 'voice', durationMs, replyTo });
-  db.storeMedia(message.id, audio.mime, audio.data);
+  const stored = await putMedia('chat', audio.mime, audio.data);
+  let message: db.StoredMessage;
+  try {
+    message = storeIn(user, to, { body: '', kind: 'voice', durationMs, replyTo });
+    db.storeMedia(message.id, stored);
+  } catch (err) {
+    discardUpload(stored);
+    throw err;
+  }
   return { message: broadcastNew(user, to, db.getMessage(message.id)!) };
 }
 
@@ -590,14 +606,21 @@ async function sendMedia(req: IncomingMessage, res: ServerResponse) {
   const user = requireUser(req);
   const id = Number(new URL(req.url ?? '', 'http://x').searchParams.get('id'));
   const message = ownMessage(user, Number.isInteger(id) ? id : null);
-  let media = (message.kind === 'voice' || message.kind === 'image') && !message.deleted ? db.getMedia(message.id) : null;
-  if (!media) throw new HttpError(404, 'Fichier introuvable.');
+  const row = (message.kind === 'voice' || message.kind === 'image') && !message.deleted ? db.getMedia(message.id) : null;
+  let media = await readMedia(row);
+  if (!row || !media) throw new HttpError(404, 'Fichier introuvable.');
   // Voice notes stored before the conversion are converted the first time someone asks for them.
   if (message.kind === 'voice') {
     const audio = await playableVoice(media);
-    // Deleted while converting: don't bring the recording back.
-    if (audio !== media && db.getMedia(message.id)) db.storeMedia(message.id, audio.mime, audio.data);
-    media = audio;
+    if (audio !== media) {
+      const stored = await putMedia('chat', audio.mime, audio.data).catch(() => null);
+      // Deleted while converting: don't bring the recording back.
+      if (stored && db.getMedia(message.id)) {
+        db.storeMedia(message.id, stored);
+        dropMedia([row.key]);
+      } else discardUpload(stored);
+      media = audio;
+    }
   }
   res.writeHead(200, {
     'Content-Type': media.mime,
@@ -1265,6 +1288,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
       // The rest of a rejected upload is never read, so the connection can't be reused.
       if (!req.complete) res.setHeader('Connection', 'close');
       if (err instanceof HttpError) send(res, err.status, { error: err.message });
+      else if (err instanceof MediaUnavailable) send(res, 503, { error: err.message });
       else {
         console.error(err);
         send(res, 500, { error: 'Erreur du serveur.' });
@@ -1281,6 +1305,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
       if (!req.complete) res.setHeader('Connection', 'close');
       if (res.headersSent) res.destroy();
       else if (err instanceof HttpError) send(res, err.status, { error: err.message });
+      else if (err instanceof MediaUnavailable) send(res, 503, { error: err.message });
       else {
         console.error(err);
         send(res, 500, { error: 'Erreur du serveur.' });
@@ -1306,6 +1331,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
       await sendMedia(req, res);
     } catch (err) {
       if (err instanceof HttpError) send(res, err.status, { error: err.message });
+      else if (err instanceof MediaUnavailable) send(res, 503, { error: err.message });
       else {
         console.error(err);
         send(res, 500, { error: 'Erreur du serveur.' });
@@ -1323,6 +1349,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
     send(res, 200, await handler(req, body));
   } catch (err) {
     if (err instanceof HttpError || err instanceof PaymentError) send(res, err.status, { error: err.message });
+    else if (err instanceof MediaUnavailable) send(res, 503, { error: err.message });
     else {
       console.error(err);
       send(res, 500, { error: 'Erreur du serveur.' });

@@ -35,6 +35,7 @@ import {
   conversationPeers, handleApi, readConversation, setPush, userIdForToken, usernameOf } from './api';
 import { gameClosedReason, loadGameSettings } from './games';
 import { loadStakeSettings, registerAdminRoutes, type AdminRoom } from './admin';
+import { migrateMediaToObjectStore } from './media-store';
 import { registerSupportRoutes } from './support';
 import {
   deleteExpiredSessions,
@@ -1046,6 +1047,10 @@ setInterval(() => void settleStaleDeposits(), 5 * 60_000);
 
 httpServer.listen(PORT, () => {
   console.log(`Serveur LuChat prêt sur http://localhost:${PORT}`);
+  // Photos and voice notes saved in the database before the bucket was set up move to it, in the background.
+  migrateMediaToObjectStore()
+    .then((moved) => moved && console.log(`${moved} photo(s) et vocal(aux) déplacés de la base vers R2.`))
+    .catch((err) => console.error('Déplacement des fichiers vers R2 interrompu (repris au prochain démarrage)', err));
 });
 
 /**

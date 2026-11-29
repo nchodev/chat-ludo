@@ -120,6 +120,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS chat_audio (
     message_id INTEGER PRIMARY KEY REFERENCES chat_messages (id) ON DELETE CASCADE,
     mime TEXT NOT NULL,
+    -- Empty once the file is in the object store (object_key).
     data BLOB NOT NULL
   );
   CREATE TABLE IF NOT EXISTS chat_reactions (
@@ -1680,16 +1681,30 @@ export function storeGroupMessage(senderId: number, groupId: number, message: Ne
   return storeMessage(senderId, senderId, message, groupId);
 }
 
-/** File of a voice note or a photo (the table predates photos, hence its name). */
-export function storeMedia(messageId: number, mime: string, data: Uint8Array) {
-  db.prepare('INSERT OR REPLACE INTO chat_audio (message_id, mime, data) VALUES (?, ?, ?)').run(messageId, mime, data);
+/** A message's file: its bytes, or (data empty) the key of its copy in the object store. */
+export interface MediaRow {
+  mime: string;
+  data: Uint8Array;
+  key: string | null;
 }
 
-export function getMedia(messageId: number): { mime: string; data: Uint8Array } | null {
-  const row = db.prepare('SELECT mime, data FROM chat_audio WHERE message_id = ?').get(messageId) as
-    | { mime: string; data: Uint8Array }
-    | undefined;
-  return row ?? null;
+/** File of a voice note or a photo (the table predates photos, hence its name). An empty byte array can bind as NULL, hence COALESCE. */
+export function storeMedia(messageId: number, media: MediaRow) {
+  db.prepare("INSERT OR REPLACE INTO chat_audio (message_id, mime, data, object_key) VALUES (?, ?, COALESCE(?, X''), ?)").run(
+    messageId,
+    media.mime,
+    media.data,
+    media.key,
+  );
+}
+
+/** An empty blob reads back as null. */
+function mediaRow(row: MediaRow | undefined): MediaRow | null {
+  return row ? { mime: row.mime, data: row.data ?? new Uint8Array(0), key: row.key } : null;
+}
+
+export function getMedia(messageId: number): MediaRow | null {
+  return mediaRow(db.prepare('SELECT mime, data, object_key AS key FROM chat_audio WHERE message_id = ?').get(messageId) as MediaRow | undefined);
 }
 
 /** Sets or (with null) clears a user's single reaction to a message. */
@@ -1703,14 +1718,17 @@ export function setReaction(messageId: number, userId: number, emoji: string | n
   }
 }
 
-/** Leaves a "message deleted" placeholder in place of the content, for both people. */
-export function deleteMessageForAll(messageId: number) {
+/** Leaves a "message deleted" placeholder in place of the content, for both people; returns the file's key to remove. */
+export function deleteMessageForAll(messageId: number): string | null {
   db.exec('BEGIN IMMEDIATE');
   try {
+    const key = (db.prepare('SELECT object_key FROM chat_audio WHERE message_id = ?').get(messageId) as { object_key: string | null } | undefined)
+      ?.object_key ?? null;
     db.prepare("UPDATE chat_messages SET body = '', deleted_at = ?, duration_ms = NULL WHERE id = ?").run(Date.now(), messageId);
     db.prepare('DELETE FROM chat_audio WHERE message_id = ?').run(messageId);
     db.prepare('DELETE FROM chat_reactions WHERE message_id = ?').run(messageId);
     db.exec('COMMIT');
+    return key;
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
@@ -2444,7 +2462,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS support_media (
     message_id INTEGER PRIMARY KEY REFERENCES support_messages (id) ON DELETE CASCADE,
     mime TEXT NOT NULL,
-    data BLOB NOT NULL
+    data BLOB NOT NULL,
+    object_key TEXT
   );
   CREATE TABLE IF NOT EXISTS support_threads (
     user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
@@ -2511,7 +2530,7 @@ export function addSupportMessage(
   userId: number,
   adminId: number | null,
   m: { kind: SupportKind; body: string; width?: number; height?: number; durationMs?: number },
-  media?: { mime: string; data: Uint8Array },
+  media?: MediaRow,
 ): SupportMessage {
   const now = Date.now();
   const fromStaff = adminId !== null;
@@ -2524,7 +2543,9 @@ export function addSupportMessage(
         )
         .run(userId, adminId, fromStaff ? 1 : 0, m.kind, m.body, m.width ?? null, m.height ?? null, m.durationMs ?? null, now).lastInsertRowid,
     );
-    if (media) db.prepare('INSERT INTO support_media (message_id, mime, data) VALUES (?, ?, ?)').run(id, media.mime, media.data);
+    if (media) {
+      db.prepare("INSERT INTO support_media (message_id, mime, data, object_key) VALUES (?, ?, COALESCE(?, X''), ?)").run(id, media.mime, media.data, media.key);
+    }
     // A new message from the player reopens a closed conversation; the writer has read everything before it.
     db.prepare(
       `INSERT INTO support_threads (user_id, status, last_at, user_read_upto, admin_read_upto) VALUES (?, 'open', ?, ?, ?)
@@ -2554,14 +2575,40 @@ export function supportMessages(userId: number, beforeId: number | null, limit: 
   return rows.reverse().map(rowToSupport);
 }
 
-export function getSupportMedia(messageId: number): { mime: string; data: Uint8Array } | null {
-  return (db.prepare('SELECT mime, data FROM support_media WHERE message_id = ?').get(messageId) as
-    | { mime: string; data: Uint8Array }
-    | undefined) ?? null;
+export function getSupportMedia(messageId: number): MediaRow | null {
+  return mediaRow(db.prepare('SELECT mime, data, object_key AS key FROM support_media WHERE message_id = ?').get(messageId) as MediaRow | undefined);
 }
 
-export function storeSupportMedia(messageId: number, mime: string, data: Uint8Array) {
-  db.prepare('INSERT OR REPLACE INTO support_media (message_id, mime, data) VALUES (?, ?, ?)').run(messageId, mime, data);
+/* Files moved to the object store: only their key stays here. */
+
+for (const table of ['chat_audio', 'support_media']) {
+  const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+  if (!columns.includes('object_key')) db.exec(`ALTER TABLE ${table} ADD COLUMN object_key TEXT`);
+  db.exec(`CREATE INDEX IF NOT EXISTS ${table}_object_key ON ${table} (object_key) WHERE object_key IS NOT NULL`);
+}
+
+const MEDIA_TABLE = { chat: 'chat_audio', support: 'support_media' } as const;
+
+/** A file still referred to by a message (a forwarded photo shares its original's file). */
+export function mediaKeyInUse(key: string): boolean {
+  return !!db
+    .prepare('SELECT 1 FROM chat_audio WHERE object_key = ? UNION ALL SELECT 1 FROM support_media WHERE object_key = ? LIMIT 1')
+    .get(key, key);
+}
+
+/** Files still kept in the database, to move to the object store. */
+export function mediaStillInDatabase(area: 'chat' | 'support', limit: number): { messageId: number; mime: string; data: Uint8Array }[] {
+  return db
+    .prepare(`SELECT message_id AS messageId, mime, data FROM ${MEDIA_TABLE[area]} WHERE object_key IS NULL AND length(data) > 0 LIMIT ?`)
+    .all(limit) as unknown as { messageId: number; mime: string; data: Uint8Array }[];
+}
+
+/** Points a file at its copy in the object store and frees its bytes; false if it changed meanwhile. */
+export function moveMediaToKey(area: 'chat' | 'support', messageId: number, key: string): boolean {
+  const result = db
+    .prepare(`UPDATE ${MEDIA_TABLE[area]} SET object_key = ?, data = X'' WHERE message_id = ? AND object_key IS NULL AND length(data) > 0`)
+    .run(key, messageId);
+  return Number(result.changes) > 0;
 }
 
 /** Marks the conversation read by the player or by the support team. */

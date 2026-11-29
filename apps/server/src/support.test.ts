@@ -62,7 +62,7 @@ test('photos and voice notes are stored with their message, and paging keeps ord
     player,
     null,
     { kind: 'image', body: 'capture', width: 10, height: 20 },
-    { mime: 'image/png', data: new Uint8Array([1, 2, 3]) },
+    { mime: 'image/png', data: new Uint8Array([1, 2, 3]), key: null },
   );
   assert.equal(getSupportMedia(photo.id)!.mime, 'image/png');
   for (let i = 0; i < 4; i++) addSupportMessage(player, null, { kind: 'text', body: `m${i}` });
