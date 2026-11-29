@@ -120,10 +120,19 @@ export function Board({ state, pawns = state.pawns, movableColor = null, onPawnC
   const views = layoutPawns(pawns, movable, movableColor);
   const startSquares = new Map(COLORS.map((c) => [START_INDEX[c], c]));
 
+  // Squares where a pawn that can move stands: touching there must move that pawn, so another
+  // pawn's destination marker is not shown (nor tappable) on it.
+  const movableSquares = new Set(
+    moves.map((m) => {
+      const [x, y] = pawnCenter(m.color, m.from, m.pawn);
+      return `${x},${y}`;
+    }),
+  );
   const targets = new Map<string, { x: number; y: number; pawn: number; color: Color; capture: boolean }>();
   for (const m of moves) {
     const [x, y] = pawnCenter(m.color, m.to, m.pawn);
     const key = m.to === FINISHED ? 'finish' : `${x},${y}`;
+    if (m.to !== FINISHED && movableSquares.has(key)) continue;
     if (!targets.has(key)) targets.set(key, { x, y, pawn: m.pawn, color: m.color, capture: m.captures.length > 0 });
   }
 
@@ -275,6 +284,30 @@ export function Board({ state, pawns = state.pawns, movableColor = null, onPawnC
         🏠
       </text>
 
+      {/* Destination markers sit under the pawns: a touch on a pawn always moves that pawn. */}
+      {[...targets.values()].map((t) => (
+        <g
+          key={`target-${t.x}-${t.y}`}
+          onClick={() => onPawnClick?.(t.pawn)}
+          cursor="pointer"
+          role="button"
+          aria-label={t.capture ? 'Capturer ici' : 'Déplacer ici'}
+        >
+          <circle cx={t.x} cy={t.y} r={0.5} fill="transparent" />
+          <circle
+            cx={t.x}
+            cy={t.y}
+            r={t.capture ? 0.46 : 0.3}
+            fill={colors[t.color].main}
+            fillOpacity={t.capture ? 0.1 : 0.3}
+            stroke={t.capture ? '#dc2626' : neon ? colors[t.color].main : colors[t.color].dark}
+            strokeWidth={t.capture ? 0.09 : 0.06}
+            strokeDasharray="0.12 0.08"
+            className="target-spin"
+          />
+        </g>
+      ))}
+
       {views.map((p) => {
         const c = colors[p.color];
         return (
@@ -283,6 +316,8 @@ export function Board({ state, pawns = state.pawns, movableColor = null, onPawnC
             className="pawn"
             style={{ transform: `translate(${p.x}px, ${p.y}px)` }}
             onClick={p.movable ? () => onPawnClick?.(p.pawn) : undefined}
+            // A pawn that can't move lets touches through, e.g. to the capture marker under it.
+            pointerEvents={p.movable ? undefined : 'none'}
             role={p.movable ? 'button' : undefined}
             aria-label={p.movable ? tr(`Déplacer le pion ${p.pawn + 1}`, `Move pawn ${p.pawn + 1}`) : undefined}
             cursor={p.movable ? 'pointer' : undefined}
@@ -308,34 +343,13 @@ export function Board({ state, pawns = state.pawns, movableColor = null, onPawnC
                   glowId={ids.glow}
                 />
               </g>
-              {p.movable && <circle r={0.62} fill="transparent" />}
+              {/* Touch area: its own square only (half a square around it, whatever the pawn's size). */}
+              {p.movable && <circle r={0.5 / p.scale} fill="transparent" />}
             </g>
           </g>
         );
       })}
 
-      {[...targets.values()].map((t) => (
-        <g
-          key={`target-${t.x}-${t.y}`}
-          onClick={() => onPawnClick?.(t.pawn)}
-          cursor="pointer"
-          role="button"
-          aria-label={t.capture ? 'Capturer ici' : 'Déplacer ici'}
-        >
-          <circle cx={t.x} cy={t.y} r={0.5} fill="transparent" />
-          <circle
-            cx={t.x}
-            cy={t.y}
-            r={t.capture ? 0.46 : 0.3}
-            fill={colors[t.color].main}
-            fillOpacity={t.capture ? 0.1 : 0.3}
-            stroke={t.capture ? '#dc2626' : neon ? colors[t.color].main : colors[t.color].dark}
-            strokeWidth={t.capture ? 0.09 : 0.06}
-            strokeDasharray="0.12 0.08"
-            className="target-spin"
-          />
-        </g>
-      ))}
       </g>
     </svg>
   );
