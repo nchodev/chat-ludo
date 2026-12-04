@@ -220,16 +220,25 @@ export async function chooseAppearance(patch: Partial<AppearanceChoice>) {
   applyAccount(await api<AccountResponse>('/appearance', { token, body: patch }));
 }
 
-export async function claimDailyBonus(): Promise<{ coins: number; streak: number }> {
+export interface DailyBonusClaim {
+  coins: number;
+  streak: number;
+  /** Streak freezes spent on missed days by this claim. */
+  freezesUsed: number;
+  /** A freeze earned by this claim (every 7th day in a row). */
+  freezeEarned: boolean;
+}
+
+export async function claimDailyBonus(): Promise<DailyBonusClaim> {
   const token = state.session?.token;
   if (token) {
-    const res = await api<AccountResponse & { coins: number; streak: number }>('/daily/login', { token, body: {} });
+    const res = await api<AccountResponse & DailyBonusClaim>('/daily/login', { token, body: {} });
     applyAccount(res);
-    return { coins: res.coins, streak: res.streak };
+    return { coins: res.coins, streak: res.streak, freezesUsed: res.freezesUsed ?? 0, freezeEarned: !!res.freezeEarned };
   }
-  const { profile, coins, streak } = claimLoginBonus(state.profile, utcDay());
+  const { profile, coins, streak, freezesUsed, freezeEarned } = claimLoginBonus(state.profile, utcDay());
   saveGuest(profile);
-  return { coins, streak };
+  return { coins, streak, freezesUsed, freezeEarned };
 }
 
 export async function finishTutorial(): Promise<ProgressSummary | null> {

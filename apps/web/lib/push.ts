@@ -1,6 +1,7 @@
 'use client';
 
 import { api } from './api';
+import { getLang, type Lang } from './i18n';
 
 export type PushStatus = 'unsupported' | 'denied' | 'off' | 'on';
 
@@ -36,8 +37,15 @@ export async function enablePush(token: string): Promise<PushStatus> {
   const sub =
     (await reg.pushManager.getSubscription()) ??
     (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) }));
-  await api('/push/subscribe', { token, body: { subscription: sub.toJSON() } });
+  await api('/push/subscribe', { token, body: { subscription: sub.toJSON(), lang: getLang() } });
   return 'on';
+}
+
+/** The app switched language: this device's phone notifications follow it. */
+export async function syncPushLang(token: string | undefined | null, lang: Lang) {
+  if (!token || !pushSupported() || Notification.permission !== 'granted') return;
+  const sub = await (await registration())?.pushManager.getSubscription();
+  if (sub) await api('/push/lang', { token, body: { endpoint: sub.endpoint, lang } }).catch(() => {});
 }
 
 /** Stops notifications on this device, e.g. when signing out. */

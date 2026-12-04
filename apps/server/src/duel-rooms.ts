@@ -28,8 +28,10 @@ import {
   type DuelState,
   type Side,
   type StakeTable,
+  type RatingChange,
 } from '@ludo/engine';
 import { recordDuelOnlineGame, usernameOf } from './api';
+import { rateFinishedGame } from './ranked';
 import {
   archiveGame,
   deleteLiveRoom,
@@ -146,6 +148,8 @@ export interface DuelRoom {
   matched?: boolean;
   /** Id of the last game counted for the players' progress. */
   recordedGame?: string;
+  /** Rating change of each player in the last game, by member token (ranked games only). */
+  ratings?: Record<string, RatingChange>;
   startedAt?: number;
   lastActivity: number;
 }
@@ -503,6 +507,7 @@ export class DuelManager {
       matched: !!room.quick,
       minutes: room.minutes ?? DEFAULT_DUEL_MINUTES,
       firstMove: this.firstMoveDeadline(room),
+      rating: (token && room.game && room.recordedGame === room.game.id && room.ratings?.[token]) || null,
     } as DuelRoomView;
   }
 
@@ -603,7 +608,9 @@ export class DuelManager {
     const game = room.game;
     if (!game || game.status !== 'over' || room.recordedGame === game.id) return;
     room.recordedGame = game.id;
+    room.ratings = {};
     if (game.history.length < MIN_MOVES_TO_COUNT) return;
+    this.rate(room);
     room.players.forEach((token, i) => {
       const member = room.members.get(token);
       const side = room.colors?.[i];
@@ -614,6 +621,30 @@ export class DuelManager {
         console.error('Progression non enregistrée', err);
       }
     });
+  }
+
+  /** Ranked: a quick-match game without a stake between two signed-in players (a draw counts as half). */
+  private rate(room: DuelRoom) {
+    const game = room.game;
+    if (!room.quick || room.stake || !game || !room.colors) return;
+    const seats = room.players.flatMap((token, i) => {
+      const member = room.members.get(token);
+      const side = room.colors?.[i];
+      return member?.userId && side ? [{ token, side, userId: member.userId, origin: member.origin }] : [];
+    });
+    if (seats.length !== 2) return;
+    try {
+      const changes = rateFinishedGame(room.kind, seats, (i) => {
+        if (!game.winner) return 0.5;
+        return game.winner === seats[i].side ? 1 : 0;
+      });
+      for (const seat of seats) {
+        const change = changes.get(seat.userId);
+        if (change) room.ratings![seat.token] = change;
+      }
+    } catch (err) {
+      console.error('Classement non mis à jour', err);
+    }
   }
 
   /** Pays the pot to the winner, or gives the stakes back after a draw; once. */

@@ -267,20 +267,32 @@ export function parseChatInvite(body: string): ChatInvite | null {
 
 export const INVITE_GAME_NAME: Record<ChatInvite['game'], string> = { ludo: 'Ludo', dames: 'Dames', awale: 'Awalé' };
 const PARTY_OF: Record<ChatInvite['game'], string> = { ludo: 'de Ludo', dames: 'de Dames', awale: 'd’Awalé' };
+const PARTY_OF_EN: Record<ChatInvite['game'], string> = { ludo: 'of Ludo', dames: 'of Draughts', awale: 'of Awalé' };
+
+/** Languages of the app. */
+export type Lang = 'fr' | 'en';
+
+export function isLang(value: unknown): value is Lang {
+  return value === 'fr' || value === 'en';
+}
 
 /** One line describing a message, for conversation lists and notifications. */
-export function chatPreviewText(message: { kind: ChatMessageKind; body: string; durationMs: number | null }): string {
+export function chatPreviewText(message: { kind: ChatMessageKind; body: string; durationMs: number | null }, lang: Lang = 'fr'): string {
+  const en = lang === 'en';
   if (message.kind === 'voice') {
     const s = Math.round((message.durationMs ?? 0) / 1000);
-    return `Message vocal (${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')})`;
+    const length = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    return en ? `Voice message (${length})` : `Message vocal (${length})`;
   }
   if (message.kind === 'invite') {
     const invite = parseChatInvite(message.body);
-    return `Défi : une partie ${invite ? PARTY_OF[invite.game] : 'de jeu'}`;
+    return en
+      ? `Challenge: a game ${invite ? PARTY_OF_EN[invite.game] : ''}`.trimEnd()
+      : `Défi : une partie ${invite ? PARTY_OF[invite.game] : 'de jeu'}`;
   }
   if (message.kind === 'image') {
     const caption = parseChatImage(message.body)?.caption;
-    return caption ? `Photo : ${caption}` : 'Photo';
+    return caption ? (en ? `Photo: ${caption}` : `Photo : ${caption}`) : 'Photo';
   }
   if (message.kind === 'system') {
     const event = parseGroupEvent(message.body);
@@ -402,6 +414,9 @@ export interface AppNotification {
   kind: NotificationKind;
   title: string;
   body: string;
+  /** The same in English; null when there is none (an announcement written by the admins). */
+  titleEn: string | null;
+  bodyEn: string | null;
   /** Opened when the notification is tapped; null when it only informs. */
   url: string | null;
   createdAt: number;

@@ -16,7 +16,7 @@ import { CoinAmount, CoinIcon } from './Coins';
 import { Icon } from './Icons';
 import { Sheet } from './Sheet';
 import { tr, useLang } from '@/lib/i18n';
-import { claimDailyBonus, useProfile } from '@/lib/profile';
+import { claimDailyBonus, useProfile, type DailyBonusClaim } from '@/lib/profile';
 import { sfx } from '@/lib/sound';
 
 type IconComponent = ComponentType<{ size?: number; className?: string }>;
@@ -62,7 +62,7 @@ function useLoginBonus() {
   const { profile, ready } = useProfile();
   const [day, setDay] = useState('');
   const [busy, setBusy] = useState(false);
-  const [claimed, setClaimed] = useState<number | null>(null);
+  const [claim, setClaim] = useState<DailyBonusClaim | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => setDay(utcDay()), []);
 
@@ -70,13 +70,13 @@ function useLoginBonus() {
   const streak = available ? nextLoginStreak(profile, day) : profile.login.streak;
   const cycleDay = ((Math.max(1, streak) - 1) % LOGIN_REWARDS.length) + 1;
 
-  const claim = async () => {
+  const doClaim = async () => {
     setBusy(true);
     setError(null);
     try {
-      const { coins } = await claimDailyBonus();
+      const result = await claimDailyBonus();
       sfx.finish();
-      setClaimed(coins);
+      setClaim(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : tr('Impossible pour le moment.', 'Not possible right now.'));
     } finally {
@@ -84,7 +84,19 @@ function useLoginBonus() {
     }
   };
 
-  return { ready: ready && !!day, day, profile, available, streak, cycleDay, busy, claimed, error, claim };
+  return {
+    ready: ready && !!day,
+    day,
+    profile,
+    available,
+    streak,
+    cycleDay,
+    busy,
+    claimed: claim?.coins ?? null,
+    lastClaim: claim,
+    error,
+    claim: doClaim,
+  };
 }
 
 function StreakCalendar({ cycleDay, available }: { cycleDay: number; available: boolean }) {
@@ -145,6 +157,13 @@ export function DailyCard() {
             <Icon.Flame size={15} />
             {t(`${series} j`, `${series} d`)}
           </span>
+          <span
+            className="flex shrink-0 items-center gap-1 rounded-full bg-[#53bdeb]/15 px-2.5 py-1 text-[12.5px] font-semibold text-[#7fd0f2]"
+            title={t('Gels de série : protègent ta série si tu manques un jour', 'Streak freezes: keep your streak if you miss a day')}
+          >
+            <Icon.Snowflake size={15} />
+            {profile.login.freezes}
+          </span>
         </div>
         <StreakCalendar cycleDay={cycleDay} available={available} />
         {available ? (
@@ -159,7 +178,10 @@ export function DailyCard() {
         ) : (
           <p className="mt-3 text-center text-[13px] text-[#8696a0]">
             {bonus.claimed ? (
-              <span className="font-semibold text-[#25d366]">{t(`+${bonus.claimed} pièces récupérées`, `+${bonus.claimed} coins claimed`)}</span>
+              <>
+                <span className="font-semibold text-[#25d366]">{t(`+${bonus.claimed} pièces récupérées`, `+${bonus.claimed} coins claimed`)}</span>
+                <FreezeNote claim={bonus.lastClaim} />
+              </>
             ) : (
               t('Reviens demain pour continuer ta série.', 'Come back tomorrow to keep your streak.')
             )}
@@ -261,6 +283,23 @@ export function ChallengeRow({
   );
 }
 
+/** What a claim did with streak freezes: one spent to save the streak, or one earned. */
+function FreezeNote({ claim }: { claim: DailyBonusClaim | null }) {
+  const { t } = useLang();
+  if (!claim || (!claim.freezesUsed && !claim.freezeEarned)) return null;
+  return (
+    <span className="mt-1 flex items-center justify-center gap-1 text-[13px] font-medium text-[#7fd0f2]">
+      <Icon.Snowflake size={14} />
+      {claim.freezesUsed
+        ? t(
+            `Gel de série utilisé : ta série est sauvée !`,
+            `Streak freeze used: your streak is safe!`,
+          )
+        : t('+1 gel de série : il sauvera ta série si tu manques un jour.', '+1 streak freeze: it will save your streak if you miss a day.')}
+    </span>
+  );
+}
+
 const DISMISSED_KEY = 'luchat:daily-dismissed';
 
 /** Opens once a day on the home screen while today's login bonus is waiting. */
@@ -298,6 +337,7 @@ export function DailyBonusPrompt() {
                   `${bonus.profile.login.streak}-day streak. See you tomorrow!`,
                 )}
               </p>
+              <FreezeNote claim={bonus.lastClaim} />
             </div>
             <button type="button" onClick={close} className="h-12 w-full rounded-full bg-[#00a884] text-[15px] font-semibold text-[#0b141a]">
               {t('Super', 'Great')}

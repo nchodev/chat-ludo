@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { ACHIEVEMENTS, DAILY_CHALLENGES, WEEKLY_QUESTS, levelInfo, type GameState, type ProgressSummary } from '@ludo/engine';
 import { CoinAmount, CoinIcon } from './Coins';
 import { LevelBar } from './LevelBar';
+import { RatingResult } from './League';
 import { rewardLineLabel } from '@/lib/labels';
 import { useProfile } from '@/lib/profile';
 import { useLang } from '@/lib/i18n';
@@ -78,6 +79,7 @@ export function RewardSummary({ state, summary }: { state: GameState; summary: P
         </div>
         <LevelBar xp={profile.xp} />
       </div>
+      {summary.rating && <RatingResult change={summary.rating} />}
       <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-2 text-sm">
         <span className="flex items-center gap-1.5 text-white/60">
           {t('Total :', 'Total:')} <CoinAmount value={profile.coins} size={16} className="text-white" />

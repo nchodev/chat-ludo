@@ -12,3 +12,4 @@ export * from './duel';
 export * from './games';
 export * from './fair';
 export * from './referral';
+export * from './rating';

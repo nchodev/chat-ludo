@@ -47,3 +47,11 @@ describe('groups', () => {
     );
   });
 });
+
+describe('aperçu des messages en anglais', () => {
+  it('traduit vocaux, photos et défis', () => {
+    expect(chatPreviewText({ kind: 'voice', body: '', durationMs: 65_000 }, 'en')).toBe('Voice message (1:05)');
+    expect(chatPreviewText({ kind: 'image', body: '{"width":10,"height":10,"caption":"Market"}', durationMs: null }, 'en')).toBe('Photo: Market');
+    expect(chatPreviewText({ kind: 'invite', body: '{"game":"dames","code":"ABCD"}', durationMs: null }, 'en')).toMatch(/^Challenge: a game/);
+  });
+});

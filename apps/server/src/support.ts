@@ -57,8 +57,8 @@ function adminView(m: db.SupportMessage) {
   return { ...supportView(m), adminEmail: m.adminEmail };
 }
 
-function preview(m: db.SupportMessage): string {
-  if (m.kind === 'voice') return '🎤 Message vocal';
+function preview(m: db.SupportMessage, lang: 'fr' | 'en' = 'fr'): string {
+  if (m.kind === 'voice') return lang === 'en' ? '🎤 Voice message' : '🎤 Message vocal';
   if (m.kind === 'image') return m.body ? `📷 ${m.body}` : '📷 Photo';
   return m.body.length > 140 ? `${m.body.slice(0, 139)}…` : m.body;
 }
@@ -67,7 +67,11 @@ function preview(m: db.SupportMessage): string {
 function deliver(message: db.SupportMessage, exceptSocket?: string) {
   pushTo(message.userId, 'support:message', [supportView(message)], exceptSocket);
   if (message.fromStaff) {
-    notify(message.userId, { kind: 'support', title: 'Réponse de l’assistance', body: preview(message), url: '/assistance' }, { tag: 'support' });
+    notify(
+      message.userId,
+      { kind: 'support', title: 'Réponse de l’assistance', body: preview(message), titleEn: 'Reply from support', bodyEn: preview(message, 'en'), url: '/assistance' },
+      { tag: 'support' },
+    );
   }
 }
 

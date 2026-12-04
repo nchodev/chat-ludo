@@ -7,7 +7,7 @@ import { AppBar } from '@/components/AppBar';
 import { GemIcon } from '@/components/Coins';
 import { Icon } from '@/components/Icons';
 import { useLang } from '@/lib/i18n';
-import { loadNotifications, markAllSeen, useNotifications } from '@/lib/notifications';
+import { loadNotifications, markAllSeen, notificationText, useNotifications } from '@/lib/notifications';
 import { useProfile } from '@/lib/profile';
 
 const PAGE = 40;
@@ -147,6 +147,8 @@ export default function NotificationsPage() {
 
 function NotificationRow({ notification: n, unseen, time }: { notification: AppNotification; unseen: boolean; time: string }) {
   const { icon: KindIcon, tone } = KIND_STYLE[n.kind] ?? KIND_STYLE.announcement;
+  useLang();
+  const text = notificationText(n);
   const content = (
     <div className={`flex items-start gap-3 px-4 py-3.5 ${unseen ? 'bg-[#00a884]/[0.07]' : ''}`}>
       <span className={`mt-0.5 grid size-10 shrink-0 place-items-center rounded-full ${tone}`}>
@@ -154,10 +156,10 @@ function NotificationRow({ notification: n, unseen, time }: { notification: AppN
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
-          <p className={`text-[15px] leading-snug ${unseen ? 'font-semibold' : 'font-medium'}`}>{n.title}</p>
+          <p className={`text-[15px] leading-snug ${unseen ? 'font-semibold' : 'font-medium'}`}>{text.title}</p>
           <span className="shrink-0 text-[11.5px] text-[#8696a0] tabular-nums">{time}</span>
         </div>
-        <p className="mt-0.5 text-[13.5px] leading-snug whitespace-pre-line text-[#aebac1]">{n.body}</p>
+        <p className="mt-0.5 text-[13.5px] leading-snug whitespace-pre-line text-[#aebac1]">{text.body}</p>
       </div>
       {unseen && <span className="mt-2 size-2.5 shrink-0 rounded-full bg-[#00a884]" aria-label="Nouveau" />}
     </div>

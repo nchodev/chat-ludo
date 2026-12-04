@@ -6,7 +6,10 @@ import {
   TURN_TIME_MS,
   REACTION_COOLDOWN_MS,
   applyMove,
+  areAllies,
   areDiagonal,
+  MIN_ROLLS_FOR_FORFEIT_WIN,
+  type RatingChange,
   botReaction,
   chooseMove,
   createGame,
@@ -29,6 +32,7 @@ import {
   stakeConfig,
 } from '@ludo/engine';
 import { recordOnlineGame, usernameOf } from './api';
+import { rateFinishedGame } from './ranked';
 import {
   archiveGame,
   deleteLiveRoom,
@@ -867,16 +871,44 @@ export class RoomManager {
       const seat = room.seats[color];
       return seat.kind === 'bot' ? { kind: 'bot', level: seat.level } : { kind: 'human', online: true };
     };
+    const ratings = this.rate(room, game);
     for (const color of COLORS) {
       const seat = room.seats[color];
       const member = seat.kind === 'human' ? room.members.get(seat.token) : undefined;
       if (!member?.userId) continue;
       try {
         const summary = recordOnlineGame(member.userId, game, color, opponentKind, !!room.stake);
-        if (summary) room.results.set(member.token, summary);
+        if (summary) room.results.set(member.token, { ...summary, rating: ratings.get(member.userId) ?? null });
       } catch (err) {
         console.error('Impossible de créditer la partie', err);
       }
+    }
+  }
+
+  /**
+   * Ranked: quick-match games without a stake, between the signed-in players who took part.
+   * Each winner beats each loser who isn't their ally; a game forfeited too early doesn't count.
+   */
+  private rate(room: Room, game: GameState): Map<number, RatingChange> {
+    if (!room.quick || room.stake) return new Map();
+    if (game.lastEvent?.type === 'win' && game.lastEvent.reason === 'forfeit' && game.rollId < MIN_ROLLS_FOR_FORFEIT_WIN) return new Map();
+    const seats = game.players.flatMap(({ color }) => {
+      const seat = room.seats[color];
+      const member = seat.kind === 'human' ? room.members.get(seat.token) : undefined;
+      return member?.userId ? [{ color, userId: member.userId, origin: member.origin }] : [];
+    });
+    if (seats.length < 2) return new Map();
+    try {
+      return rateFinishedGame('ludo', seats, (i, j) => {
+        const [a, b] = [seats[i].color, seats[j].color];
+        if (areAllies(game.rules, a, b)) return null;
+        const wa = game.winners.includes(a);
+        const wb = game.winners.includes(b);
+        return wa && !wb ? 1 : wb && !wa ? 0 : null;
+      });
+    } catch (err) {
+      console.error('Classement non mis à jour', err);
+      return new Map();
     }
   }
 

@@ -1,4 +1,5 @@
 import { chatPreviewText, type ChatMessageKind } from '@ludo/engine';
+import { getLang, tr } from '@/lib/i18n';
 
 const DAY_MS = 86_400_000;
 
@@ -48,6 +49,6 @@ export function listStamp(value: number) {
 
 /** One-line summary of a message for the chat list and notifications. */
 export function messagePreview(message: { kind: ChatMessageKind; body: string; deleted: boolean; durationMs: number | null }) {
-  if (message.deleted) return 'Message supprimé';
-  return chatPreviewText(message);
+  if (message.deleted) return tr('Message supprimé', 'Message deleted');
+  return chatPreviewText(message, getLang());
 }

@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import type { AppNotification, ChatMessageView, SupportMessageView, WalletChange } from '@ludo/engine';
 import { getViewingChat, requestOpenChat } from '@/lib/chat';
-import { clearNotifications, receiveNotification, refreshUnread } from '@/lib/notifications';
+import { clearNotifications, notificationText, receiveNotification, refreshUnread } from '@/lib/notifications';
 import { getSessionToken, refreshProfile, useProfile } from '@/lib/profile';
 import { showLocalNotification } from '@/lib/push';
 import { getSocket } from '@/lib/socket';
@@ -101,7 +101,8 @@ export function ChatNotifier() {
     const onNotification = (notification: AppNotification) => {
       receiveNotification(notification);
       if (document.visibilityState === 'hidden') {
-        void showLocalNotification(notification.title, notification.body, `notif-${notification.id}`, notification.url ?? '/notifications');
+        const { title, body } = notificationText(notification);
+        void showLocalNotification(title, body, `notif-${notification.id}`, notification.url ?? '/notifications');
       }
     };
     const onSupport = (message: SupportMessageView) => receiveSupport(message);

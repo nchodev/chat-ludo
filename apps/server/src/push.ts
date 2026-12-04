@@ -24,13 +24,27 @@ export const VAPID_PUBLIC_KEY = keys.publicKey;
 export interface PushPayload {
   title: string;
   body: string;
+  /** Sent instead to devices whose app is in English (falls back to the French text). */
+  titleEn?: string | null;
+  bodyEn?: string | null;
   /** Opened when the notification is tapped. */
   url: string;
   /** Notifications with the same tag replace each other (one per conversation). */
   tag: string;
 }
 
-/** Sends a notification to every device of a player; subscriptions the push service rejects are dropped. */
+/** The payload as a device in `lang` shows it. */
+export function inLang(payload: PushPayload, lang: string) {
+  const en = lang === 'en';
+  return {
+    title: (en && payload.titleEn) || payload.title,
+    body: (en && payload.bodyEn) || payload.body,
+    url: payload.url,
+    tag: payload.tag,
+  };
+}
+
+/** Sends a notification to every device of a player, in its language; subscriptions the push service rejects are dropped. */
 export async function sendPush(userId: number, payload: PushPayload) {
   const subs = db.listPushSubscriptions(userId);
   await Promise.all(
@@ -38,7 +52,7 @@ export async function sendPush(userId: number, payload: PushPayload) {
       try {
         await webpush.sendNotification(
           { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
-          JSON.stringify(payload),
+          JSON.stringify(inLang(payload, sub.lang)),
           { TTL: 60 * 60, urgency: 'high' },
         );
       } catch (err) {

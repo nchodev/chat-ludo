@@ -16,6 +16,7 @@ export const useAdmin = () => useContext(AdminContext);
 
 const NAV = [
   { href: '/', label: 'Tableau de bord', icon: Icon.Dashboard },
+  { href: '/retention', label: 'Rétention', icon: Icon.Insights },
   { href: '/joueurs', label: 'Joueurs', icon: Icon.People },
   { href: '/salons', label: 'Salons en direct', icon: Icon.Casino },
   { href: '/cagnottes', label: 'Cagnottes', icon: Icon.Wallet },

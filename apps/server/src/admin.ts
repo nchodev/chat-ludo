@@ -208,6 +208,12 @@ export function registerAdminRoutes(runtime: AdminRuntime) {
       };
     },
 
+    /** Who comes back: active players, retention after signing up, weekly cohorts, engagement. */
+    'GET /api/admin/retention': (req) => {
+      requireAdmin(req);
+      return db.retentionStats();
+    },
+
     'GET /api/admin/players': (req) => {
       requireAdmin(req);
       const q = query(req);
@@ -494,7 +500,9 @@ export function registerAdminRoutes(runtime: AdminRuntime) {
       const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
       // Only pages of the app: an announcement must not send players to another site.
       if (rawUrl && !/^\/(?!\/)[\w\-./?=&%#]*$/.test(rawUrl)) throw new HttpError(400, 'Le lien doit être une page de l’app, par exemple /parrainage.');
-      const sent = announce({ title, body: text, url: rawUrl || null }, body.push === true);
+      const titleEn = cleanText(body.titleEn, 80) || null;
+      const bodyEn = cleanText(body.bodyEn, 400) || null;
+      const sent = announce({ title, body: text, titleEn, bodyEn, url: rawUrl || null }, body.push === true);
       db.logAdminAction(admin.id, 'announcement.send', 'settings', { id: sent.id, title, push: body.push === true });
       return { announcements: db.listAnnouncements(), pushDevices: db.usersWithPushSubscriptions().length };
     },

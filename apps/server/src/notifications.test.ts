@@ -76,3 +76,11 @@ test('seules les 200 dernières notifications d’un joueur sont gardées', () =
   assert.equal(all[0].title, 'n204');
   assert.equal(all.at(-1)?.title, 'n5');
 });
+
+test('une notification garde sa version anglaise', () => {
+  const a = newUser();
+  addNotification(a, { kind: 'friend', title: 'Bonjour', body: 'Texte', titleEn: 'Hello', bodyEn: 'Text' });
+  const [n] = notificationsOf(a);
+  assert.equal(n.titleEn, 'Hello');
+  assert.equal(n.bodyEn, 'Text');
+});

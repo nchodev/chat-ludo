@@ -7,10 +7,14 @@ import {
   PREMIUM_CLOSED,
   DEFAULT_REFERRAL_SETTINGS,
   normalizeProfile,
+  RATING_START,
+  carryOver,
+  utcDay,
+  weekOf,
   referralDepositBonus,
   validateReferralSettings,
   type ReferralSettings,
-  stakeConfig, type AppNotification, type ChatMessageKind, type GameId, type NotificationKind, type Profile } from '@ludo/engine';
+  stakeConfig, type AppNotification, type Lang, type ChatMessageKind, type GameId, type NotificationKind, type Profile } from '@ludo/engine';
 
 const DATABASE_PATH = process.env.DATABASE_PATH ?? './data/ludo.db';
 
@@ -1210,6 +1214,17 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id DESC);
 `);
+{
+  const columns = (db.prepare('PRAGMA table_info(notifications)').all() as { name: string }[]).map((c) => c.name);
+  // The same notification in English (the player's app shows the language it is set to).
+  if (!columns.includes('title_en')) db.exec('ALTER TABLE notifications ADD COLUMN title_en TEXT');
+  if (!columns.includes('body_en')) db.exec('ALTER TABLE notifications ADD COLUMN body_en TEXT');
+}
+{
+  // Language of each subscribed device: its phone notifications are written in it.
+  const columns = (db.prepare('PRAGMA table_info(push_subscriptions)').all() as { name: string }[]).map((c) => c.name);
+  if (!columns.includes('lang')) db.exec("ALTER TABLE push_subscriptions ADD COLUMN lang TEXT NOT NULL DEFAULT 'fr'");
+}
 if (!(db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'notifications_seen_id')) {
   // The newest notification id the player had when they last opened the bell.
   db.exec('ALTER TABLE users ADD COLUMN notifications_seen_id INTEGER NOT NULL DEFAULT 0');
@@ -1222,24 +1237,27 @@ export interface NewNotification {
   kind: NotificationKind;
   title: string;
   body: string;
+  /** English version; without it English apps show the French text. */
+  titleEn?: string | null;
+  bodyEn?: string | null;
   url?: string | null;
 }
 
-const NOTIFICATION_COLUMNS = 'id, kind, title, body, url, created_at AS createdAt';
+const NOTIFICATION_COLUMNS = 'id, kind, title, body, title_en AS titleEn, body_en AS bodyEn, url, created_at AS createdAt';
 
 /** Stores a notification for one player, or for everyone (`userId` null: an announcement). */
 export function addNotification(userId: number | null, n: NewNotification): AppNotification {
   const createdAt = Date.now();
   const result = db
-    .prepare('INSERT INTO notifications (user_id, kind, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(userId, n.kind, n.title, n.body, n.url ?? null, createdAt);
+    .prepare('INSERT INTO notifications (user_id, kind, title, body, title_en, body_en, url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(userId, n.kind, n.title, n.body, n.titleEn ?? null, n.bodyEn ?? null, n.url ?? null, createdAt);
   const id = Number(result.lastInsertRowid);
   if (userId !== null) {
     db.prepare(
       'DELETE FROM notifications WHERE user_id = ? AND id <= (SELECT id FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)',
     ).run(userId, userId, MAX_NOTIFICATIONS_PER_USER);
   }
-  return { id, kind: n.kind, title: n.title, body: n.body, url: n.url ?? null, createdAt };
+  return { id, kind: n.kind, title: n.title, body: n.body, titleEn: n.titleEn ?? null, bodyEn: n.bodyEn ?? null, url: n.url ?? null, createdAt };
 }
 
 /** A player's own notifications, and the announcements sent since they joined. */
@@ -1296,11 +1314,16 @@ export interface PushSubscriptionRow {
 }
 
 /** A device belongs to one account at a time: subscribing again moves it. */
-export function savePushSubscription(userId: number, sub: PushSubscriptionRow) {
+export function savePushSubscription(userId: number, sub: PushSubscriptionRow, lang: Lang = 'fr') {
   db.prepare(
-    `INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, created_at = excluded.created_at`,
-  ).run(sub.endpoint, userId, sub.p256dh, sub.auth, Date.now());
+    `INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, lang, created_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, lang = excluded.lang, created_at = excluded.created_at`,
+  ).run(sub.endpoint, userId, sub.p256dh, sub.auth, lang, Date.now());
+}
+
+/** The device's app switched language. */
+export function setPushLang(userId: number, endpoint: string, lang: Lang) {
+  db.prepare('UPDATE push_subscriptions SET lang = ? WHERE endpoint = ? AND user_id = ?').run(lang, endpoint, userId);
 }
 
 /** Players with at least one device subscribed to push notifications. */
@@ -1308,8 +1331,10 @@ export function usersWithPushSubscriptions(): number[] {
   return (db.prepare('SELECT DISTINCT user_id FROM push_subscriptions').all() as { user_id: number }[]).map((r) => r.user_id);
 }
 
-export function listPushSubscriptions(userId: number): PushSubscriptionRow[] {
-  return db.prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?').all(userId) as unknown as PushSubscriptionRow[];
+export function listPushSubscriptions(userId: number): (PushSubscriptionRow & { lang: Lang })[] {
+  return db.prepare('SELECT endpoint, p256dh, auth, lang FROM push_subscriptions WHERE user_id = ?').all(userId) as unknown as (PushSubscriptionRow & {
+    lang: Lang;
+  })[];
 }
 
 export function deletePushSubscription(endpoint: string, userId?: number) {
@@ -1403,6 +1428,9 @@ export function updateProfile<T>(
     if (!user) throw new Error('Utilisateur introuvable');
     const { profile, result } = change(user.profile);
     if (profile !== user.profile) saveProfile(userId, profile);
+    if (profile.xp > user.profile.xp) addWeekXp(userId, profile.xp - user.profile.xp);
+    // A finished game was counted (each one adds its id to `rewarded`).
+    if (profile.rewarded.at(-1) !== user.profile.rewarded.at(-1)) countGameDay(userId);
     const delta = profile.coins - user.profile.coins;
     if (reason && delta !== 0) {
       db.prepare('INSERT INTO coin_ledger (user_id, currency, delta, reason, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
@@ -2695,4 +2723,426 @@ export function supportUnreadThreads(): number {
 
 export function setSupportStatus(userId: number, status: SupportStatus): boolean {
   return Number(db.prepare('UPDATE support_threads SET status = ? WHERE user_id = ?').run(status, userId).changes) > 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Reminders: daily challenges and friends coming online               */
+/* ------------------------------------------------------------------ */
+
+{
+  const columns = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
+  const add = (name: string, definition: string) => {
+    if (!columns.includes(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
+  };
+  // When the player last had the app open (updated when it opens and when it closes).
+  add('last_seen_at', 'INTEGER');
+  // Phone notifications the player can turn off one by one (1 = on).
+  add('push_daily', 'INTEGER NOT NULL DEFAULT 1');
+  add('push_friends', 'INTEGER NOT NULL DEFAULT 1');
+}
+
+export interface ReminderPrefs {
+  /** One notification a day about the day's challenges and the login streak. */
+  daily: boolean;
+  /** A notification when a friend opens the app. */
+  friends: boolean;
+}
+
+export function reminderPrefs(userId: number): ReminderPrefs {
+  const row = db.prepare('SELECT push_daily, push_friends FROM users WHERE id = ?').get(userId) as
+    | { push_daily: number; push_friends: number }
+    | undefined;
+  return { daily: row?.push_daily !== 0, friends: row?.push_friends !== 0 };
+}
+
+export function setReminderPrefs(userId: number, prefs: Partial<ReminderPrefs>) {
+  if (prefs.daily !== undefined) db.prepare('UPDATE users SET push_daily = ? WHERE id = ?').run(prefs.daily ? 1 : 0, userId);
+  if (prefs.friends !== undefined) db.prepare('UPDATE users SET push_friends = ? WHERE id = ?').run(prefs.friends ? 1 : 0, userId);
+}
+
+export function lastSeenAt(userId: number): number | null {
+  return (db.prepare('SELECT last_seen_at AS at FROM users WHERE id = ?').get(userId) as { at: number | null } | undefined)?.at ?? null;
+}
+
+export function touchLastSeen(userId: number, at = Date.now()) {
+  db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(at, userId);
+  recordActivity(userId, utcDay(new Date(at)));
+}
+
+/** Friends of a player who accept "your friend is online" notifications and have a device to receive them. */
+export function friendsToTellOnline(userId: number): number[] {
+  return (
+    db
+      .prepare(
+        `SELECT u.id FROM users u
+         WHERE u.id IN (SELECT CASE WHEN user_a = ? THEN user_b ELSE user_a END FROM friendships WHERE user_a = ? OR user_b = ?)
+           AND u.push_friends = 1 AND u.banned_at IS NULL
+           AND EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = u.id)`,
+      )
+      .all(userId, userId, userId) as { id: number }[]
+  ).map((r) => r.id);
+}
+
+/** Players to remind of the day's challenges: subscribed, not banned, and seen since `activeSince`. */
+export function dailyReminderAudience(activeSince: number): { id: number; profile: Profile }[] {
+  return (
+    db
+      .prepare(
+        `SELECT u.id, u.profile FROM users u
+         WHERE u.push_daily = 1 AND u.banned_at IS NULL AND u.last_seen_at >= ?
+           AND EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = u.id)`,
+      )
+      .all(activeSince) as { id: number; profile: string }[]
+  ).map((r) => ({ id: r.id, profile: normalizeProfile(JSON.parse(r.profile)) }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Weekly ranking between friends                                      */
+/* ------------------------------------------------------------------ */
+
+{
+  const columns = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
+  // XP earned during the week starting on Monday `week_key` (UTC); a new week starts from 0.
+  if (!columns.includes('week_key')) db.exec('ALTER TABLE users ADD COLUMN week_key TEXT');
+  if (!columns.includes('week_xp')) db.exec('ALTER TABLE users ADD COLUMN week_xp INTEGER NOT NULL DEFAULT 0');
+}
+
+export function addWeekXp(userId: number, xp: number, week = weekOf(utcDay())) {
+  db.prepare('UPDATE users SET week_xp = CASE WHEN week_key = ? THEN week_xp + ? ELSE ? END, week_key = ? WHERE id = ?').run(
+    week,
+    xp,
+    xp,
+    week,
+    userId,
+  );
+}
+
+export interface FriendRankRow {
+  username: string;
+  /** XP earned this week. */
+  weekXp: number;
+  xp: number;
+  wins: number;
+}
+
+/** The player and their friends, best of the week first. */
+export function friendsWeekRanking(userId: number, week = weekOf(utcDay())): FriendRankRow[] {
+  return db
+    .prepare(
+      `SELECT username, CASE WHEN week_key = ? THEN week_xp ELSE 0 END AS weekXp, xp, wins FROM users
+       WHERE (id = ? OR id IN (SELECT CASE WHEN user_a = ? THEN user_b ELSE user_a END FROM friendships WHERE user_a = ? OR user_b = ?))
+         AND banned_at IS NULL
+       ORDER BY weekXp DESC, xp DESC, id ASC`,
+    )
+    .all(week, userId, userId, userId, userId) as unknown as FriendRankRow[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Activity days, for retention figures                                */
+/* ------------------------------------------------------------------ */
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS activity_days (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    -- UTC day the player had the app open, e.g. "2026-12-03".
+    day TEXT NOT NULL,
+    -- Games counted for the player that day.
+    games INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS activity_days_day ON activity_days (day);
+`);
+
+/**
+ * Activity days only exist from now on: earlier days are rebuilt once, roughly, from what the database
+ * already dates per player (sign-up, coin moves, messages sent). Days without any of those are missed.
+ */
+if (getSetting<number>('activity_tracking_since') === null) {
+  const sql = (table: string, column: string) =>
+    `INSERT OR IGNORE INTO activity_days (user_id, day)
+     SELECT ${column}, date(created_at / 1000, 'unixepoch') FROM ${table} WHERE ${column} IN (SELECT id FROM users)`;
+  db.exec(sql('users', 'id'));
+  db.exec(sql('coin_ledger', 'user_id'));
+  db.exec(sql('chat_messages', 'sender_id'));
+  saveSetting('activity_tracking_since', Date.now());
+}
+
+export function recordActivity(userId: number, day = utcDay()) {
+  db.prepare('INSERT OR IGNORE INTO activity_days (user_id, day) VALUES (?, ?)').run(userId, day);
+}
+
+export function countGameDay(userId: number, day = utcDay()) {
+  db.prepare('INSERT INTO activity_days (user_id, day, games) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET games = games + 1').run(
+    userId,
+    day,
+  );
+}
+
+const shiftDay = (day: string, days: number) => utcDay(new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000));
+
+export interface RetentionStats {
+  /** When activity started being recorded day by day (earlier days are rebuilt approximately). */
+  trackingSince: number;
+  today: string;
+  active: { dau: number; wau: number; mau: number; avgDau7: number; stickiness: number };
+  /** Last 30 days, oldest first. */
+  byDay: { day: string; active: number; newPlayers: number; games: number }[];
+  /** Share of players active exactly N days after signing up (among those who signed up at least N days ago, last 90 days). */
+  retention: { day: number; eligible: number; returned: number; rate: number }[];
+  /** Weekly sign-up cohorts (newest first): share active in each week after signing up. */
+  cohorts: { week: string; size: number; weeks: (number | null)[] }[];
+  games: { perActivePlayerDay: number; last30: number };
+  engagement: {
+    /** Players active in the last 30 days… */
+    activePlayers: number;
+    withPush: number;
+    withFriend: number;
+    /** …on a login streak of 7 days or more (still running). */
+    streak7: number;
+    dailyRemindersOff: number;
+    friendRemindersOff: number;
+  };
+  churn: { atRisk: number; dormant: number };
+}
+
+const COHORT_WEEKS = 8;
+
+export function retentionStats(now = Date.now()): RetentionStats {
+  const today = utcDay(new Date(now));
+  const count = (sql: string, ...params: (string | number)[]) => (db.prepare(sql).get(...params) as { n: number | null }).n ?? 0;
+  const distinctSince = (from: string) => count('SELECT COUNT(DISTINCT user_id) AS n FROM activity_days WHERE day >= ? AND day <= ?', from, today);
+
+  const dau = distinctSince(today);
+  const wau = distinctSince(shiftDay(today, -6));
+  const mau = distinctSince(shiftDay(today, -29));
+
+  const first = shiftDay(today, -29);
+  const perDay = new Map(
+    (
+      db.prepare('SELECT day, COUNT(*) AS active, SUM(games) AS games FROM activity_days WHERE day >= ? AND day <= ? GROUP BY day').all(first, today) as {
+        day: string;
+        active: number;
+        games: number;
+      }[]
+    ).map((r) => [r.day, r]),
+  );
+  const signups = new Map(
+    (
+      db
+        .prepare("SELECT date(created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY day")
+        .all(Date.parse(`${first}T00:00:00Z`)) as { day: string; n: number }[]
+    ).map((r) => [r.day, r.n]),
+  );
+  const byDay = Array.from({ length: 30 }, (_, i) => {
+    const day = shiftDay(first, i);
+    return { day, active: perDay.get(day)?.active ?? 0, newPlayers: signups.get(day) ?? 0, games: perDay.get(day)?.games ?? 0 };
+  });
+  // Today is still going: the average uses the 7 full days before it.
+  const avgDau7 = byDay.slice(-8, -1).reduce((sum, d) => sum + d.active, 0) / 7;
+
+  const since90 = now - 90 * 86_400_000;
+  const retention = [1, 7, 30].map((n) => {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS eligible,
+           SUM(EXISTS (SELECT 1 FROM activity_days a WHERE a.user_id = u.id AND a.day = date(u.created_at / 1000, 'unixepoch', '+${n} day'))) AS returned
+         FROM users u WHERE u.created_at >= ? AND date(u.created_at / 1000, 'unixepoch', '+${n} day') < ?`,
+      )
+      .get(since90, today) as { eligible: number; returned: number | null };
+    return { day: n, eligible: row.eligible, returned: row.returned ?? 0, rate: row.eligible ? (row.returned ?? 0) / row.eligible : 0 };
+  });
+
+  // Weekly cohorts: players who signed up in the same week (Monday, UTC), and the share active in each following week.
+  const thisWeek = weekOf(today);
+  const firstWeek = shiftDay(thisWeek, -7 * (COHORT_WEEKS - 1));
+  const members = db
+    .prepare("SELECT id, date(created_at / 1000, 'unixepoch') AS day FROM users WHERE created_at >= ?")
+    .all(Date.parse(`${firstWeek}T00:00:00Z`)) as { id: number; day: string }[];
+  const activeDays = db
+    .prepare(
+      `SELECT a.user_id AS id, a.day FROM activity_days a JOIN users u ON u.id = a.user_id
+       WHERE u.created_at >= ? AND a.day >= ?`,
+    )
+    .all(Date.parse(`${firstWeek}T00:00:00Z`), firstWeek) as { id: number; day: string }[];
+  const daysOf = new Map<number, string[]>();
+  for (const a of activeDays) daysOf.set(a.id, [...(daysOf.get(a.id) ?? []), a.day]);
+  const cohorts = Array.from({ length: COHORT_WEEKS }, (_, i) => {
+    const week = shiftDay(thisWeek, -7 * i);
+    const cohort = members.filter((m) => weekOf(m.day) === week);
+    const elapsed = Math.round((Date.parse(thisWeek) - Date.parse(week)) / (7 * 86_400_000));
+    const weeks = Array.from({ length: COHORT_WEEKS }, (_, k) => {
+      if (k > elapsed || cohort.length === 0) return null;
+      const from = shiftDay(week, 7 * k);
+      const to = shiftDay(from, 6);
+      const returned = cohort.filter((m) => (daysOf.get(m.id) ?? []).some((d) => d >= from && d <= to)).length;
+      return returned / cohort.length;
+    });
+    return { week, size: cohort.length, weeks };
+  });
+
+  const gameRow = db.prepare('SELECT SUM(games) AS games, COUNT(*) AS days FROM activity_days WHERE day >= ?').get(first) as {
+    games: number | null;
+    days: number;
+  };
+
+  const activeIds = `SELECT DISTINCT user_id FROM activity_days WHERE day >= '${first}'`;
+  const yesterday = shiftDay(today, -1);
+  const engagement = {
+    activePlayers: mau,
+    withPush: count(`SELECT COUNT(DISTINCT user_id) AS n FROM push_subscriptions WHERE user_id IN (${activeIds})`),
+    withFriend: count(
+      `SELECT COUNT(*) AS n FROM users u WHERE u.id IN (${activeIds})
+       AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_a = u.id OR f.user_b = u.id)`,
+    ),
+    streak7: count(
+      `SELECT COUNT(*) AS n FROM users WHERE id IN (${activeIds})
+       AND json_extract(profile, '$.login.streak') >= 7 AND json_extract(profile, '$.login.lastDay') >= ?`,
+      yesterday,
+    ),
+    dailyRemindersOff: count(`SELECT COUNT(*) AS n FROM users WHERE push_daily = 0 AND id IN (${activeIds})`),
+    friendRemindersOff: count(`SELECT COUNT(*) AS n FROM users WHERE push_friends = 0 AND id IN (${activeIds})`),
+  };
+
+  const lastDayOf = `SELECT user_id, MAX(day) AS last FROM activity_days GROUP BY user_id`;
+  const churn = {
+    atRisk: count(`SELECT COUNT(*) AS n FROM (${lastDayOf}) WHERE last < ? AND last >= ?`, shiftDay(today, -6), first),
+    dormant: count(`SELECT COUNT(*) AS n FROM (${lastDayOf}) WHERE last < ?`, first),
+  };
+
+  return {
+    trackingSince: getSetting<number>('activity_tracking_since') ?? now,
+    today,
+    active: { dau, wau, mau, avgDau7, stickiness: mau ? avgDau7 / mau : 0 },
+    byDay,
+    retention,
+    cohorts,
+    games: { perActivePlayerDay: gameRow.days ? (gameRow.games ?? 0) / gameRow.days : 0, last30: gameRow.games ?? 0 },
+    engagement,
+    churn,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Ranked play: Elo per game and monthly season                        */
+/* ------------------------------------------------------------------ */
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS ratings (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    game TEXT NOT NULL,
+    -- Month of the season, e.g. "2026-12".
+    season TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    games INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    -- Best rating of the season: the end-of-season reward follows the best league reached.
+    peak INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, game, season)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS ratings_board ON ratings (game, season, rating DESC);
+  CREATE TABLE IF NOT EXISTS season_rewards (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    game TEXT NOT NULL,
+    season TEXT NOT NULL,
+    league TEXT NOT NULL,
+    coins INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, game, season)
+  ) WITHOUT ROWID;
+`);
+
+export interface SeasonRating {
+  rating: number;
+  games: number;
+  wins: number;
+  peak: number;
+}
+
+/** A player's rating in a season; before their first game of it, carried over from their last season. */
+export function ratingOf(userId: number, game: GameId, season: string): SeasonRating {
+  const row = db.prepare('SELECT rating, games, wins, peak FROM ratings WHERE user_id = ? AND game = ? AND season = ?').get(userId, game, season) as
+    | SeasonRating
+    | undefined;
+  if (row) return row;
+  const last = db
+    .prepare('SELECT rating FROM ratings WHERE user_id = ? AND game = ? AND season < ? ORDER BY season DESC LIMIT 1')
+    .get(userId, game, season) as { rating: number } | undefined;
+  const rating = last ? carryOver(last.rating) : RATING_START;
+  return { rating, games: 0, wins: 0, peak: rating };
+}
+
+export function saveRating(userId: number, game: GameId, season: string, rating: number, won: boolean) {
+  const before = ratingOf(userId, game, season);
+  db.prepare(
+    `INSERT INTO ratings (user_id, game, season, rating, games, wins, peak, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id, game, season) DO UPDATE SET rating = excluded.rating, games = excluded.games, wins = excluded.wins,
+       peak = excluded.peak, updated_at = excluded.updated_at`,
+  ).run(userId, game, season, rating, before.games + 1, before.wins + (won ? 1 : 0), Math.max(before.peak, rating), Date.now());
+}
+
+export interface RatingRow {
+  username: string;
+  rating: number;
+  games: number;
+  wins: number;
+}
+
+/** Best of a game's season; only players with a rated game in it. */
+export function seasonBoard(game: GameId, season: string, limit = 50): RatingRow[] {
+  return db
+    .prepare(
+      `SELECT u.username, r.rating, r.games, r.wins FROM ratings r JOIN users u ON u.id = r.user_id
+       WHERE r.game = ? AND r.season = ? AND u.banned_at IS NULL ORDER BY r.rating DESC, r.games DESC, r.user_id ASC LIMIT ?`,
+    )
+    .all(game, season, limit) as unknown as RatingRow[];
+}
+
+export function seasonRank(userId: number, game: GameId, season: string): number | null {
+  const mine = db.prepare('SELECT rating FROM ratings WHERE user_id = ? AND game = ? AND season = ?').get(userId, game, season) as
+    | { rating: number }
+    | undefined;
+  if (!mine) return null;
+  return (
+    db.prepare('SELECT COUNT(*) + 1 AS n FROM ratings r JOIN users u ON u.id = r.user_id WHERE r.game = ? AND r.season = ? AND r.rating > ? AND u.banned_at IS NULL').get(
+      game,
+      season,
+      mine.rating,
+    ) as { n: number }
+  ).n;
+}
+
+/** Players who played enough rated games of a season to be rewarded, with the best rating they reached. */
+export function seasonFinishers(season: string, minGames: number): { userId: number; game: GameId; peak: number }[] {
+  return db
+    .prepare(
+      `SELECT r.user_id AS userId, r.game, r.peak FROM ratings r JOIN users u ON u.id = r.user_id
+       WHERE r.season = ? AND r.games >= ? AND u.banned_at IS NULL`,
+    )
+    .all(season, minGames) as unknown as { userId: number; game: GameId; peak: number }[];
+}
+
+/**
+ * Pays a season reward once: the reward line and the coins are written in the same transaction.
+ * Returns false if it was already paid.
+ */
+export function paySeasonReward(userId: number, game: GameId, season: string, league: string, coins: number): boolean {
+  return updateProfile(
+    userId,
+    (profile) => {
+      const inserted = db
+        .prepare('INSERT OR IGNORE INTO season_rewards (user_id, game, season, league, coins, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(userId, game, season, league, coins, Date.now()).changes;
+      return inserted ? { profile: { ...profile, coins: profile.coins + coins }, result: true } : { profile, result: false };
+    },
+    'season',
+    `${game}:${season}`,
+  );
+}
+
+/** Leagues a player finished in, newest first (badges on their profile). */
+export function seasonRewardsOf(userId: number): { game: GameId; season: string; league: string }[] {
+  return db
+    .prepare('SELECT game, season, league FROM season_rewards WHERE user_id = ? ORDER BY season DESC, game')
+    .all(userId) as unknown as { game: GameId; season: string; league: string }[];
 }

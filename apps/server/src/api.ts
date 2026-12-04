@@ -13,6 +13,11 @@ import {
   isColor,
   isReactionEmoji,
   chatPreviewText,
+  isLang,
+  GAME_IDS,
+  SEASON_MIN_GAMES,
+  leagueOf,
+  seasonEnd,
   REFERRAL_CODE,
   type NotificationsView,
   type ReferralRules,
@@ -34,6 +39,7 @@ import {
   setAppearance,
   stakeConfig,
   utcDay,
+  weekOf,
   type Color,
   type GameState,
   type OpponentKind,
@@ -50,6 +56,7 @@ import {
   type DuelGame,
 } from '@ludo/engine';
 import * as db from './db';
+import { currentSeason } from './ranked';
 import { meaningfulIp } from './identity';
 import { dummyHash, hashPassword, verifyPassword } from './passwords';
 import { linkPreview, normalizePreviewUrl } from './link-preview';
@@ -327,16 +334,33 @@ function parseSubscription(raw: unknown): db.PushSubscriptionRow {
   return { endpoint, p256dh: p256dh as string, auth: auth as string };
 }
 
-function previewText(message: db.StoredMessage) {
-  const text = chatPreviewText(message);
-  return message.forwarded && message.kind === 'text' ? `Transféré : ${text}` : text;
+function friendAccepted(username: string): db.NewNotification {
+  return {
+    kind: 'friend',
+    title: `${username} a accepté ton invitation`,
+    body: 'Vous êtes maintenant amis.',
+    titleEn: `${username} accepted your invitation`,
+    bodyEn: 'You are now friends.',
+    url: '/?tab=friends',
+  };
 }
 
-function notifyByPush(recipient: db.User, sender: db.User, text: string) {
+/** One line for a message in a notification, in both languages. */
+function previewText(message: db.StoredMessage): { fr: string; en: string } {
+  const fr = chatPreviewText(message, 'fr');
+  const en = chatPreviewText(message, 'en');
+  const forwarded = message.forwarded && message.kind === 'text';
+  return { fr: forwarded ? `Transféré : ${fr}` : fr, en: forwarded ? `Forwarded: ${en}` : en };
+}
+
+const clip = (line: string) => (line.length > 140 ? `${line.slice(0, 139)}…` : line);
+
+function notifyByPush(recipient: db.User, sender: db.User, text: { fr: string; en: string }) {
   if (hasOpenConnection(recipient.id)) return;
   void sendPush(recipient.id, {
     title: sender.username,
-    body: text.length > 140 ? `${text.slice(0, 139)}…` : text,
+    body: clip(text.fr),
+    bodyEn: clip(text.en),
     url: `/?chat=${encodeURIComponent(sender.username)}`,
     tag: `chat-${sender.username}`,
   });
@@ -371,12 +395,12 @@ function replyTarget(user: db.User, to: Conversation, rawId: unknown): number | 
   return quoted.id;
 }
 
-function notifyGroupByPush(member: db.GroupMemberRow, group: db.Group, sender: db.User, text: string) {
+function notifyGroupByPush(member: db.GroupMemberRow, group: db.Group, sender: db.User, text: { fr: string; en: string }) {
   if (hasOpenConnection(member.userId)) return;
-  const line = `${sender.username} : ${text}`;
   void sendPush(member.userId, {
     title: group.name,
-    body: line.length > 140 ? `${line.slice(0, 139)}…` : line,
+    body: clip(`${sender.username} : ${text.fr}`),
+    bodyEn: clip(`${sender.username}: ${text.en}`),
     url: `/?chat=${encodeURIComponent(groupKey(group.id))}`,
     tag: `chat-${groupKey(group.id)}`,
   });
@@ -784,6 +808,8 @@ const routes: Record<string, Handler> = {
         kind: 'referral',
         title: `${user.username} a rejoint LuChat avec ton lien`,
         body: 'Vous êtes maintenant amis. Suis sa progression et tes bonus dans Parrainage.',
+        titleEn: `${user.username} joined LuChat with your link`,
+        bodyEn: 'You are now friends. Follow their progress and your bonuses in Referrals.',
         url: '/parrainage',
       });
     }
@@ -908,8 +934,8 @@ const routes: Record<string, Handler> = {
 
   'POST /api/daily/login': (req) =>
     mutate(requireUser(req), (p) => {
-      const { profile, coins, streak } = claimLoginBonus(p, utcDay());
-      return { profile, result: { coins, streak } };
+      const { profile, coins, streak, freezesUsed, freezeEarned } = claimLoginBonus(p, utcDay());
+      return { profile, result: { coins, streak, freezesUsed, freezeEarned } };
     }, 'daily'),
 
   'POST /api/tutorial/complete': (req) =>
@@ -961,6 +987,35 @@ const routes: Record<string, Handler> = {
     };
   },
 
+  /** Ranked board of a game for the current season, and where the player stands. */
+  'GET /api/ranked': (req) => {
+    const params = new URL(req.url ?? '', 'http://x').searchParams;
+    const game = GAME_IDS.find((g) => g === params.get('game')) ?? 'ludo';
+    const season = currentSeason();
+    const id = userIdForToken(bearer(req));
+    const mine = id ? db.ratingOf(id, game, season) : null;
+    return {
+      game,
+      season,
+      endsAt: seasonEnd(season),
+      minGames: SEASON_MIN_GAMES,
+      players: db.seasonBoard(game, season).map((row, i) => ({ rank: i + 1, ...row, league: leagueOf(row.rating).id })),
+      you:
+        id && mine
+          ? { ...mine, rank: db.seasonRank(id, game, season), league: leagueOf(mine.rating).id, peakLeague: leagueOf(mine.peak).id }
+          : null,
+    };
+  },
+
+  /** This week's ranking between the player and their friends (XP earned since Monday). */
+  'GET /api/leaderboard/friends': (req) => {
+    const user = requireUser(req);
+    return {
+      week: weekOf(utcDay()),
+      players: db.friendsWeekRanking(user.id).map((row, i) => ({ rank: i + 1, ...row, level: levelInfo(row.xp).level })),
+    };
+  },
+
   /** Public card of a player, opened from a shared profile link or QR code. */
   'GET /api/players/profile': (req) => {
     limit(profileLookupLimiter, ip(req));
@@ -1001,9 +1056,16 @@ const routes: Record<string, Handler> = {
     const status = db.createFriendRequest(user.id, target.id);
     if (status === 'requested' || status === 'accepted') push(target.id, 'social:changed', []);
     if (status === 'requested') {
-      notify(target.id, { kind: 'friend', title: `${user.username} veut être ton ami`, body: 'Accepte son invitation pour discuter et jouer ensemble.', url: '/?tab=friends' });
+      notify(target.id, {
+        kind: 'friend',
+        title: `${user.username} veut être ton ami`,
+        body: 'Accepte son invitation pour discuter et jouer ensemble.',
+        titleEn: `${user.username} wants to be your friend`,
+        bodyEn: 'Accept the invitation to chat and play together.',
+        url: '/?tab=friends',
+      });
     } else if (status === 'accepted') {
-      notify(target.id, { kind: 'friend', title: `${user.username} a accepté ton invitation`, body: 'Vous êtes maintenant amis.', url: '/?tab=friends' });
+      notify(target.id, friendAccepted(user.username));
     }
     const labels: Record<typeof status, string> = {
       requested: `Invitation envoyée à ${target.username}.`,
@@ -1022,7 +1084,7 @@ const routes: Record<string, Handler> = {
     if (body.action === 'accept') {
       db.createFriendship(user.id, requester.id);
       push(requester.id, 'social:changed', []);
-      notify(requester.id, { kind: 'friend', title: `${user.username} a accepté ton invitation`, body: 'Vous êtes maintenant amis.', url: '/?tab=friends' });
+      notify(requester.id, friendAccepted(user.username));
       return { message: `${requester.username} est maintenant dans tes amis.`, ...socialState(user) };
     }
     if (body.action === 'decline') {
@@ -1139,9 +1201,27 @@ const routes: Record<string, Handler> = {
 
   'POST /api/push/subscribe': (req, body) => {
     const user = requireUser(req);
-    db.savePushSubscription(user.id, parseSubscription(body.subscription));
+    db.savePushSubscription(user.id, parseSubscription(body.subscription), isLang(body.lang) ? body.lang : 'fr');
     db.trimPushSubscriptions(user.id, MAX_PUSH_DEVICES);
     return { ok: true };
+  },
+
+  /** The app on this device switched language: its notifications follow. */
+  'POST /api/push/lang': (req, body) => {
+    const user = requireUser(req);
+    if (typeof body.endpoint === 'string' && isLang(body.lang)) db.setPushLang(user.id, body.endpoint, body.lang);
+    return { ok: true };
+  },
+
+  'GET /api/push/prefs': (req) => db.reminderPrefs(requireUser(req).id),
+
+  'POST /api/push/prefs': (req, body) => {
+    const user = requireUser(req);
+    const prefs: Partial<db.ReminderPrefs> = {};
+    if (typeof body.daily === 'boolean') prefs.daily = body.daily;
+    if (typeof body.friends === 'boolean') prefs.friends = body.friends;
+    db.setReminderPrefs(user.id, prefs);
+    return db.reminderPrefs(user.id);
   },
 
   'POST /api/push/unsubscribe': (req, body) => {
@@ -1193,12 +1273,14 @@ function advanceReferral(userId: number) {
     const rules = db.referralSettings().free;
     const reward = db.progressReferral(userId, rules);
     if (!reward) return;
-    const newcomer = usernameOf(userId) ?? 'Ton filleul';
+    const newcomer = usernameOf(userId);
     if (reward.referrerCoins) {
       notify(reward.referrerId, {
         kind: 'referral',
         title: 'Parrainage réussi',
-        body: `${newcomer} a joué ses ${rules.gamesNeeded} premières parties : +${reward.referrerCoins} pièces Free pour toi.`,
+        body: `${newcomer ?? 'Ton filleul'} a joué ses ${rules.gamesNeeded} premières parties : +${reward.referrerCoins} pièces Free pour toi.`,
+        titleEn: 'Referral complete',
+        bodyEn: `${newcomer ?? 'Your friend'} played their first ${rules.gamesNeeded} games: +${reward.referrerCoins} Free coins for you.`,
         url: '/parrainage',
       });
     }
@@ -1207,6 +1289,8 @@ function advanceReferral(userId: number) {
         kind: 'referral',
         title: `Bonus de bienvenue : +${reward.newcomerCoins} pièces`,
         body: `Tu as joué tes ${rules.gamesNeeded} premières parties en ligne. Merci d’avoir rejoint LuChat !`,
+        titleEn: `Welcome bonus: +${reward.newcomerCoins} coins`,
+        bodyEn: `You played your first ${rules.gamesNeeded} online games. Thanks for joining LuChat!`,
         url: '/parrainage',
       });
     }

@@ -39,6 +39,7 @@ import { migrateMediaToObjectStore } from './media-store';
 import { registerSupportRoutes } from './support';
 import {
   deleteExpiredSessions,
+  touchLastSeen,
   findUserByUsername,
   getUser,
   getWallet,
@@ -49,6 +50,9 @@ import {
   refundOpenPots,
 } from './db';
 import { setNotificationTransport, notify } from './notify';
+import type { NewNotification } from './db';
+import { startSeasons } from './ranked';
+import { playerCameOnline, playerWentOffline, setReminderTransport, startDailyReminders } from './reminders';
 import { sendPush } from './push';
 import { loadPaymentSettings, settleStaleDeposits } from './payments';
 import { Matchmaker } from './matchmaking';
@@ -212,6 +216,7 @@ setNotificationTransport(
   },
   (userId) => openConnections.has(userId),
 );
+setReminderTransport((userId) => openConnections.has(userId));
 
 const CURRENCY_LABEL = { free: 'Free', premium: 'Premium' } as const;
 
@@ -220,21 +225,51 @@ const stakeError = (id: unknown, unknown: string) =>
   typeof id === 'string' && id.startsWith('premium-') && !stakeConfig().premiumEnabled ? PREMIUM_CLOSED : unknown;
 
 /** What the bell says for each kind of coin move; moves not listed here are not kept. */
-function walletNotice(reason: string, amount: string): { kind: 'wallet' | 'game' | 'referral'; title: string; body: string; url: string } | null {
+function walletNotice(reason: string, amount: string): (NewNotification & { kind: 'wallet' | 'game' | 'referral'; url: string }) | null {
   switch (reason) {
     case 'prize':
-      return { kind: 'game', title: `Tu as gagné ${amount} !`, body: 'La cagnotte de la partie a été créditée sur ton compte.', url: '/portefeuille' };
+      return {
+        kind: 'game',
+        title: `Tu as gagné ${amount} !`,
+        body: 'La cagnotte de la partie a été créditée sur ton compte.',
+        titleEn: `You won ${amount}!`,
+        bodyEn: 'The game’s pot has been credited to your account.',
+        url: '/portefeuille',
+      };
     case 'refund':
-      return { kind: 'game', title: `${amount} remboursés`, body: 'La partie n’a pas pu se terminer : ta mise t’a été rendue.', url: '/portefeuille' };
+      return {
+        kind: 'game',
+        title: `${amount} remboursés`,
+        body: 'La partie n’a pas pu se terminer : ta mise t’a été rendue.',
+        titleEn: `${amount} refunded`,
+        bodyEn: 'The game couldn’t finish: your stake was returned.',
+        url: '/portefeuille',
+      };
     case 'forfeit':
-      return { kind: 'game', title: `Mise de ${amount} perdue`, body: 'La partie a été quittée avant la fin sur le téléphone où elle se jouait.', url: '/portefeuille' };
+      return {
+        kind: 'game',
+        title: `Mise de ${amount} perdue`,
+        body: 'La partie a été quittée avant la fin sur le téléphone où elle se jouait.',
+        titleEn: `${amount} stake lost`,
+        bodyEn: 'The game was left before the end on the phone it was played on.',
+        url: '/portefeuille',
+      };
     case 'deposit':
-      return { kind: 'wallet', title: `${amount} crédités`, body: 'Ton dépôt Wave est arrivé sur ton compte.', url: '/portefeuille' };
+      return {
+        kind: 'wallet',
+        title: `${amount} crédités`,
+        body: 'Ton dépôt Wave est arrivé sur ton compte.',
+        titleEn: `${amount} credited`,
+        bodyEn: 'Your Wave deposit has reached your account.',
+        url: '/portefeuille',
+      };
     case 'referral_deposit':
       return {
         kind: 'referral',
         title: `Bonus parrainage : +${amount}`,
         body: 'Un ami que tu as invité a fait son premier dépôt. Mise ce bonus en parties pour pouvoir le retirer.',
+        titleEn: `Referral bonus: +${amount}`,
+        bodyEn: 'A friend you invited made their first deposit. Stake this bonus in games to be able to withdraw it.',
         url: '/portefeuille',
       };
     case 'referral_welcome':
@@ -242,6 +277,8 @@ function walletNotice(reason: string, amount: string): { kind: 'wallet' | 'game'
         kind: 'referral',
         title: `Bonus de bienvenue : +${amount}`,
         body: 'Merci pour ton premier dépôt ! Mise ce bonus en parties pour pouvoir le retirer.',
+        titleEn: `Welcome bonus: +${amount}`,
+        bodyEn: 'Thanks for your first deposit! Stake this bonus in games to be able to withdraw it.',
         url: '/portefeuille',
       };
     default:
@@ -259,7 +296,14 @@ onCoinsMoved(({ userId, currency, delta, reason }) => {
     notify(userId, notice, { tag: 'wallet' });
   } else if (!openConnections.has(userId)) {
     // A stake is the player's own doing: a phone notification only, when the game runs on another device.
-    void sendPush(userId, { title: `Mise de ${amount} prélevée`, body: 'Ta mise est dans la cagnotte de la partie qui commence.', url: '/compte', tag: 'wallet' });
+    void sendPush(userId, {
+      title: `Mise de ${amount} prélevée`,
+      body: 'Ta mise est dans la cagnotte de la partie qui commence.',
+      titleEn: `${amount} stake taken`,
+      bodyEn: 'Your stake is in the pot of the game that is starting.',
+      url: '/compte',
+      tag: 'wallet',
+    });
   }
 });
 
@@ -273,6 +317,8 @@ function notifyWithdrawal(userId: number, amount: number, paid: boolean, note: s
       kind: 'wallet',
       title: paid ? `Retrait de ${amount} F envoyé` : `Retrait de ${amount} F refusé`,
       body: paid ? 'L’argent a été envoyé sur ton compte Wave.' : `${note} Tes pièces Premium t’ont été rendues.`,
+      titleEn: paid ? `${amount} F withdrawal sent` : `${amount} F withdrawal refused`,
+      bodyEn: paid ? 'The money has been sent to your Wave account.' : `${note} Your Premium coins were returned.`,
       url: '/portefeuille',
     },
     { tag: 'wallet' },
@@ -415,6 +461,7 @@ registerAdminRoutes({
         kind: 'wallet',
         title: delta > 0 ? `${amount} crédités sur ton compte` : `${amount} retirés de ton compte`,
         body: note,
+        titleEn: delta > 0 ? `${amount} credited to your account` : `${amount} removed from your account`,
         url: '/portefeuille',
       },
       { tag: 'wallet' },
@@ -435,7 +482,11 @@ function chatSignIn(socket: LudoSocket, userId: number) {
   socket.join(userRoom(userId));
   const count = (openConnections.get(userId) ?? 0) + 1;
   openConnections.set(userId, count);
-  if (count === 1) announcePresence(userId, true);
+  if (count === 1) {
+    announcePresence(userId, true);
+    const username = usernameOf(userId);
+    if (username) playerCameOnline(userId, username);
+  }
 }
 
 function chatSignOut(socket: LudoSocket) {
@@ -449,6 +500,7 @@ function chatSignOut(socket: LudoSocket) {
   } else {
     openConnections.delete(userId);
     announcePresence(userId, false);
+    playerWentOffline(userId);
   }
 }
 
@@ -616,6 +668,8 @@ io.on('connection', (socket: LudoSocket) => {
       void sendPush(target.id, {
         title: `Code LuChat : ${code}`,
         body: `${hostName} veut t’ajouter à une partie avec mise sur son téléphone. Donne ce code seulement si tu es à côté.`,
+        titleEn: `LuChat code: ${code}`,
+        bodyEn: `${hostName} wants to add you to a staked game on their phone. Only give this code if you are next to them.`,
         url: '/',
         tag: 'local-code',
       });
@@ -1043,6 +1097,14 @@ const refunded = refundOpenPots(resumedPots);
 if (refunded) console.log(`${refunded} cagnotte(s) de parties interrompues remboursée(s)`);
 setInterval(deleteExpiredSessions, 60 * 60_000);
 void settleStaleDeposits();
+startDailyReminders();
+startSeasons();
+// Players with the app open are still "seen": a restart then reconnects them without telling their friends.
+const touchOnlinePlayers = () => {
+  const now = Date.now();
+  for (const userId of openConnections.keys()) touchLastSeen(userId, now);
+};
+setInterval(touchOnlinePlayers, 5 * 60_000);
 setInterval(() => void settleStaleDeposits(), 5 * 60_000);
 
 httpServer.listen(PORT, () => {
@@ -1063,6 +1125,7 @@ function shutdown(signal: string) {
   stopping = true;
   console.log(`${signal} reçu : sauvegarde des salons avant l’arrêt`);
   try {
+    touchOnlinePlayers();
     rooms.persistAll();
     draughts.persistAll();
   } catch (err) {

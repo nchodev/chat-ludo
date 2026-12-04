@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import type { AppNotification, NotificationsView } from '@ludo/engine';
 import { api } from './api';
+import { tr } from './i18n';
 import { getSessionToken } from './profile';
 
 /**
@@ -62,4 +63,9 @@ export async function markAllSeen() {
 
 export function clearNotifications() {
   set({ unread: 0, latest: null });
+}
+
+/** A notification's title and body in the app's language (announcements may only exist in French). */
+export function notificationText(n: Pick<AppNotification, 'title' | 'body' | 'titleEn' | 'bodyEn'>): { title: string; body: string } {
+  return { title: tr(n.title, n.titleEn || n.title), body: tr(n.body, n.bodyEn || n.body) };
 }

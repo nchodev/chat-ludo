@@ -5,6 +5,7 @@
 
 import type { AwaleState } from './awale';
 import type { DraughtsState, Side } from './draughts';
+import type { RatingChange } from './rating';
 import type { RoomStake } from './stakes';
 
 export type DuelGame = 'dames' | 'awale';
@@ -68,6 +69,8 @@ export interface DuelRoomViewOf<K extends DuelGame> {
   minutes: number;
   /** The side to move hasn't played its first move yet: the game is cancelled at the end of this delay. */
   firstMove: { side: Side; endsIn: number } | null;
+  /** Your rating change in the last game, when it was ranked (quick match without a stake). */
+  rating?: RatingChange | null;
 }
 
 export type DuelRoomView = { [K in DuelGame]: DuelRoomViewOf<K> }[DuelGame];

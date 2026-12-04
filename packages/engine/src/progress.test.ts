@@ -17,6 +17,7 @@ import {
   gameResult,
   levelInfo,
   newProfile,
+  type Profile,
   normalizeProfile,
   nextLoginStreak,
   recordDraughtsGame,
@@ -108,7 +109,41 @@ describe('progression', () => {
     });
     expect(coins).toEqual([20, 30, 40]);
     expect(() => claimLoginBonus(p, '2026-10-03')).toThrow();
-    expect(nextLoginStreak(p, '2026-10-05')).toBe(1);
+    expect(nextLoginStreak(p, '2026-10-06')).toBe(1);
+  });
+
+  it('un gel de série sauve la série après un jour manqué', () => {
+    let p = newProfile();
+    expect(p.login.freezes).toBe(1);
+    p = claimLoginBonus(p, '2026-10-01').profile;
+    p = claimLoginBonus(p, '2026-10-02').profile;
+    // 10-03 manqué : le gel garde la série.
+    expect(nextLoginStreak(p, '2026-10-04')).toBe(3);
+    const r = claimLoginBonus(p, '2026-10-04');
+    expect(r.streak).toBe(3);
+    expect(r.freezesUsed).toBe(1);
+    expect(r.profile.login.freezes).toBe(0);
+    // Plus de gel : un nouveau jour manqué casse la série.
+    expect(nextLoginStreak(r.profile, '2026-10-06')).toBe(1);
+  });
+
+  it('deux jours manqués avec un seul gel cassent la série', () => {
+    let p = newProfile();
+    p = claimLoginBonus(p, '2026-10-01').profile;
+    expect(nextLoginStreak(p, '2026-10-04')).toBe(1);
+    expect(claimLoginBonus(p, '2026-10-04').freezesUsed).toBe(0);
+  });
+
+  it('chaque 7e jour d’affilée rapporte un gel, jusqu’à 2', () => {
+    let p: Profile = { ...newProfile(), login: { lastDay: null, streak: 0, freezes: 0 } };
+    for (let d = 1; d <= 14; d++) {
+      const r = claimLoginBonus(p, `2026-10-${String(d).padStart(2, '0')}`);
+      expect(r.freezeEarned).toBe(d === 7 || d === 14);
+      p = r.profile;
+    }
+    expect(p.login.freezes).toBe(2);
+    for (let d = 15; d <= 21; d++) p = claimLoginBonus(p, `2026-10-${d}`).profile;
+    expect(p.login.freezes).toBe(2);
   });
 
   it('boutique et apparence', () => {
@@ -202,5 +237,23 @@ describe('weekly quests', () => {
     expect(p.weekly.done).toContain('w_dames5');
     expect(recordDraughtsGame(p, { gameId: 'd0', won: true, captures: 0, online: true }, week)).toBeNull();
     expect(normalizeProfile(JSON.parse(JSON.stringify(p))).weekly).toEqual(p.weekly);
+  });
+
+  it('les parties de dames et d’awalé font avancer les défis du jour communs à tous les jeux', () => {
+    let day = '';
+    for (let d = 0; d < 60 && !day; d++) {
+      const candidate = new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10);
+      const ids = dailyChallenges(candidate).map((c) => c.id);
+      if (ids.includes('play3') && !ids.includes('home8')) day = candidate;
+    }
+    expect(day).not.toBe('');
+    let p = newProfile();
+    p = recordDraughtsGame(p, { gameId: 'a1', won: false, captures: 30, online: false, kind: 'awale' }, day)!.profile;
+    p = recordDraughtsGame(p, { gameId: 'a2', won: false, captures: 0, online: false, kind: 'dames' }, day)!.profile;
+    const r = recordDraughtsGame(p, { gameId: 'a3', won: false, captures: 0, online: false, kind: 'dames' }, day)!;
+    expect(r.summary.challenges.map((c) => c.id)).toContain('play3');
+    expect(r.profile.daily.done).toContain('play3');
+    // Les graines de l'awalé ne comptent pas comme captures.
+    expect(r.profile.daily.progress.capture5 ?? 0).toBe(0);
   });
 });

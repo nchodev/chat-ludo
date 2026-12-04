@@ -36,6 +36,7 @@ const REASONS: Record<string, { label: string; icon: IconComponent }> = {
   referral_deposit: { label: 'Bonus parrainage : 1er dépôt d’un ami', icon: Icon.Gift },
   referral_welcome: { label: 'Bonus de bienvenue : 1er dépôt', icon: Icon.Gift },
   tournament: { label: 'Tournoi', icon: Icon.Crown },
+  season: { label: 'Récompense de fin de saison', icon: Icon.Trophy },
   deposit: { label: 'Dépôt Mobile Money', icon: Icon.Add },
   withdrawal: { label: 'Retrait Mobile Money', icon: Icon.Forward },
   withdrawal_refund: { label: 'Retrait refusé, remboursé', icon: Icon.Undo },

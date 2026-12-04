@@ -1,6 +1,8 @@
 'use client';
 
 import { LANGS, useLang } from '@/lib/i18n';
+import { getSessionToken } from '@/lib/profile';
+import { syncPushLang } from '@/lib/push';
 import { Icon } from './Icons';
 
 /** FR / EN choice, remembered on this device. */
@@ -15,7 +17,10 @@ export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
           role="radio"
           aria-checked={lang === l.id}
           lang={l.id}
-          onClick={() => setLang(l.id)}
+          onClick={() => {
+            setLang(l.id);
+            void syncPushLang(getSessionToken(), l.id);
+          }}
           className={`rounded-full px-3 py-1.5 text-[13px] font-semibold transition ${lang === l.id ? 'bg-[#00a884] text-[#0b141a]' : 'text-[#8696a0]'}`}
         >
           {compact ? l.label : l.name}

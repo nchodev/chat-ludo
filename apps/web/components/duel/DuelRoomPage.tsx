@@ -21,6 +21,7 @@ import { ReactionButton } from '@/components/ReactionPicker';
 import { GameButton, ResultHeader, useTick } from './DuelFrame';
 import { DUEL_UI, type DuelUi } from './duelGames';
 import { tr } from '@/lib/i18n';
+import { RatingResult } from '../League';
 
 function Centered({ children }: { children: React.ReactNode }) {
   return (
@@ -428,6 +429,7 @@ function OnlineGame({
         result={
           <>
             <ResultHeader winner={game.winner} viewer={you} names={names} explanation={ui.ending(game, names)} />
+            {room.rating && <RatingResult change={room.rating} />}
             {room.stake && (
               <div className="mt-4 rounded-2xl bg-[#0b141a]/60 px-4 py-3 text-center text-[14px]">
                 {!payout ? (

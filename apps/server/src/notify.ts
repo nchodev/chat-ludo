@@ -32,7 +32,14 @@ export function notify(userId: number, n: db.NewNotification, options: NotifyOpt
     const saved = db.addNotification(userId, n);
     deliver(userId, saved);
     if (options.pushWhenOnline || !isOnline(userId)) {
-      void sendPush(userId, { title: n.title, body: n.body, url: n.url ?? '/', tag: options.tag ?? `notif-${saved.id}` });
+      void sendPush(userId, {
+        title: n.title,
+        body: n.body,
+        titleEn: n.titleEn,
+        bodyEn: n.bodyEn,
+        url: n.url ?? '/',
+        tag: options.tag ?? `notif-${saved.id}`,
+      });
     }
     return saved;
   } catch (err) {
@@ -52,6 +59,8 @@ export function announce(n: Omit<db.NewNotification, 'kind'>, push: boolean): Ap
 /** One player after the other, so a large audience doesn't open thousands of connections at once. */
 async function pushToEveryone(n: AppNotification) {
   for (const userId of db.usersWithPushSubscriptions()) {
-    await sendPush(userId, { title: n.title, body: n.body, url: n.url ?? '/', tag: `announce-${n.id}` }).catch(() => {});
+    await sendPush(userId, { title: n.title, body: n.body, titleEn: n.titleEn, bodyEn: n.bodyEn, url: n.url ?? '/', tag: `announce-${n.id}` }).catch(
+      () => {},
+    );
   }
 }

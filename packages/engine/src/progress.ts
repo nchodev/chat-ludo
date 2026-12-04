@@ -3,6 +3,7 @@ import type { GameId } from './games';
 import { FINISHED, type Color } from './constants';
 import { areAllies, type GameState } from './game';
 import { computeReward, type OpponentKind, type Reward } from './rewards';
+import type { RatingChange } from './rating';
 
 /* ------------------------------------------------------------------ */
 /* Shop                                                                */
@@ -76,7 +77,8 @@ export interface Profile {
   daily: { day: string; progress: Record<string, number>; done: string[] };
   /** Weekly quests, keyed by the Monday (UTC) of the week. */
   weekly: { week: string; progress: Record<string, number>; done: string[] };
-  login: { lastDay: string | null; streak: number };
+  /** `freezes`: missed days the streak can survive, earned every 7th day in a row. */
+  login: { lastDay: string | null; streak: number; freezes: number };
   /** Most recent game ids already counted, so a game is never rewarded twice. */
   rewarded: string[];
   tutorialDone: boolean;
@@ -105,7 +107,7 @@ export function newProfile(): Profile {
     achievements: [],
     daily: { day: '', progress: {}, done: [] },
     weekly: { week: '', progress: {}, done: [] },
-    login: { lastDay: null, streak: 0 },
+    login: { lastDay: null, streak: 0, freezes: STREAK_FREEZE_START },
     rewarded: [],
     tutorialDone: false,
   };
@@ -151,6 +153,7 @@ export function normalizeProfile(raw: unknown): Profile {
     login: {
       lastDay: shortString(r.login?.lastDay),
       streak: nonNegative(r.login?.streak),
+      freezes: Math.min(STREAK_FREEZE_MAX, nonNegative(r.login?.freezes, STREAK_FREEZE_START)),
     },
     rewarded: strings(r.rewarded).slice(-MAX_REWARDED),
     tutorialDone: r.tutorialDone === true,
@@ -198,7 +201,7 @@ export function importGuestProfile(raw: unknown): Profile {
     xp,
     owned,
     stats,
-    login: { lastDay: guest.login.lastDay, streak: 0 },
+    login: { lastDay: guest.login.lastDay, streak: 0, freezes: 0 },
   };
   for (const key of Object.keys(profile.appearance) as ShopCategory[]) {
     const item = `${key}:${profile.appearance[key]}` as ShopItem;
@@ -268,20 +271,50 @@ export const LEVEL_UP_COINS_PER_LEVEL = 25;
 /** Coins for the 1st to 7th consecutive day; the cycle then starts again. */
 export const LOGIN_REWARDS = [20, 30, 40, 50, 60, 80, 150];
 
+/** Streak freezes a new player starts with, and the most one can hold. */
+export const STREAK_FREEZE_START = 1;
+export const STREAK_FREEZE_MAX = 2;
+
 export function loginBonusAvailable(profile: Profile, day: string): boolean {
   return profile.login.lastDay !== day;
 }
 
-/** Day of the 7-day cycle (1–7) the next claim would be. */
-export function nextLoginStreak(profile: Profile, day: string): number {
-  return profile.login.lastDay === previousDay(day) ? profile.login.streak + 1 : 1;
+/** Whole days between two UTC days ("2026-10-01" → "2026-10-03": 2). */
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
 
-export function claimLoginBonus(profile: Profile, day: string): { profile: Profile; coins: number; streak: number } {
+/** Days missed since the last claim that freezes would cover (0 when none were missed or the streak is lost). */
+export function freezesNeeded(profile: Profile, day: string): number {
+  const { lastDay, streak, freezes } = profile.login;
+  if (!lastDay || streak === 0) return 0;
+  const missed = daysBetween(lastDay, day) - 1;
+  return missed >= 1 && missed <= freezes ? missed : 0;
+}
+
+/** Day of the streak (1, 2, 3…) the next claim would be: missed days covered by freezes don't break it. */
+export function nextLoginStreak(profile: Profile, day: string): number {
+  if (profile.login.lastDay === previousDay(day)) return profile.login.streak + 1;
+  return freezesNeeded(profile, day) > 0 ? profile.login.streak + 1 : 1;
+}
+
+export function claimLoginBonus(
+  profile: Profile,
+  day: string,
+): { profile: Profile; coins: number; streak: number; freezesUsed: number; freezeEarned: boolean } {
   if (!loginBonusAvailable(profile, day)) throw new ProgressError('Bonus du jour déjà récupéré.');
   const streak = nextLoginStreak(profile, day);
+  const freezesUsed = freezesNeeded(profile, day);
+  const left = profile.login.freezes - freezesUsed;
+  const freezeEarned = streak % LOGIN_REWARDS.length === 0 && left < STREAK_FREEZE_MAX;
   const coins = LOGIN_REWARDS[(streak - 1) % LOGIN_REWARDS.length];
-  return { profile: { ...profile, coins: profile.coins + coins, login: { lastDay: day, streak } }, coins, streak };
+  return {
+    profile: { ...profile, coins: profile.coins + coins, login: { lastDay: day, streak, freezes: left + (freezeEarned ? 1 : 0) } },
+    coins,
+    streak,
+    freezesUsed,
+    freezeEarned,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -342,15 +375,36 @@ export interface DailyChallenge {
   goal: number;
   coins: number;
   progress: (r: GameResult) => number;
+  /** How a game of draughts or awalé counts; challenges without it are Ludo only. */
+  anyGame?: (a: Activity) => number;
 }
 
 export const DAILY_CHALLENGES: DailyChallenge[] = [
-  { id: 'play3', label: 'Joue 3 parties', labelEn: 'Play 3 games', icon: '🎲', goal: 3, coins: 30, progress: () => 1 },
-  { id: 'win2', label: 'Gagne 2 parties', labelEn: 'Win 2 games', icon: '🏆', goal: 2, coins: 50, progress: (r) => (r.won ? 1 : 0) },
-  { id: 'capture5', label: 'Capture 5 pions', labelEn: 'Capture 5 pawns', icon: '⚔️', goal: 5, coins: 40, progress: (r) => r.captures },
+  { id: 'play3', label: 'Joue 3 parties', labelEn: 'Play 3 games', icon: '🎲', goal: 3, coins: 30, progress: () => 1, anyGame: () => 1 },
+  { id: 'win2', label: 'Gagne 2 parties', labelEn: 'Win 2 games', icon: '🏆', goal: 2, coins: 50, progress: (r) => (r.won ? 1 : 0), anyGame: (a) => (a.won ? 1 : 0) },
+  {
+    id: 'capture5',
+    label: 'Capture 5 pions ou pièces',
+    labelEn: 'Capture 5 pawns or pieces',
+    icon: '⚔️',
+    goal: 5,
+    coins: 40,
+    progress: (r) => r.captures,
+    // Awalé counts seeds, far more per game: only draughts pieces count here.
+    anyGame: (a) => (a.game === 'dames' ? a.captures : 0),
+  },
   { id: 'home8', label: 'Rentre 8 pions à la maison', labelEn: 'Bring 8 pawns home', icon: '🏠', goal: 8, coins: 40, progress: (r) => r.pawnsHome },
   { id: 'hard1', label: 'Bats un ordi difficile', labelEn: 'Beat a hard computer', icon: '🤖', goal: 1, coins: 80, progress: (r) => (r.beatHardBot ? 1 : 0) },
-  { id: 'online1', label: 'Gagne une partie en ligne', labelEn: 'Win an online game', icon: '🌍', goal: 1, coins: 60, progress: (r) => (r.won && r.online ? 1 : 0) },
+  {
+    id: 'online1',
+    label: 'Gagne une partie en ligne',
+    labelEn: 'Win an online game',
+    icon: '🌍',
+    goal: 1,
+    coins: 60,
+    progress: (r) => (r.won && r.online ? 1 : 0),
+    anyGame: (a) => (a.won && a.online ? 1 : 0),
+  },
   { id: 'flawless1', label: 'Gagne sans perdre de pion', labelEn: 'Win without losing a pawn', icon: '🛡️', goal: 1, coins: 60, progress: (r) => (r.flawless ? 1 : 0) },
 ];
 
@@ -491,6 +545,8 @@ export interface ProgressSummary {
   challenges: { id: string; coins: number }[];
   /** Weekly quests completed by this game. */
   quests: { id: string; coins: number }[];
+  /** Ranked games only: the rating before and after. */
+  rating?: RatingChange | null;
 }
 
 /** Grants level-up coins and any newly unlocked achievements. */
@@ -523,6 +579,23 @@ function settle(before: Profile, after: Profile, base: Omit<ProgressSummary, 'le
   return { profile, summary };
 }
 
+/** Counts a finished game towards the day's challenges; returns the new state and the challenges just completed. */
+function advanceDaily(profile: Profile, day: string, count: (c: DailyChallenge) => number) {
+  const state = dailyState(profile, day);
+  const progress = { ...state.progress };
+  const done = [...state.done];
+  const challenges: ProgressSummary['challenges'] = [];
+  for (const c of dailyChallenges(day)) {
+    if (done.includes(c.id)) continue;
+    progress[c.id] = Math.min(c.goal, (progress[c.id] ?? 0) + count(c));
+    if (progress[c.id] >= c.goal) {
+      done.push(c.id);
+      challenges.push({ id: c.id, coins: c.coins });
+    }
+  }
+  return { daily: { day, progress, done }, challenges, coins: challenges.reduce((sum, c) => sum + c.coins, 0) };
+}
+
 /** Applies a finished game to the profile; returns null if this game was already counted. */
 export function recordGame(profile: Profile, result: GameResult, day: string): { profile: Profile; summary: ProgressSummary } | null {
   if (profile.rewarded.includes(result.gameId)) return null;
@@ -545,19 +618,7 @@ export function recordGame(profile: Profile, result: GameResult, day: string): {
   const xp = XP.perGame + (result.won ? XP.perWin : 0) + Math.min(XP.maxCaptureXp, result.captures * XP.perCapture);
   const rewardCoins = result.reward?.total ?? 0;
 
-  const daily = dailyState(profile, day);
-  const progress = { ...daily.progress };
-  const done = [...daily.done];
-  const challenges: ProgressSummary['challenges'] = [];
-  for (const c of dailyChallenges(day)) {
-    if (done.includes(c.id)) continue;
-    progress[c.id] = Math.min(c.goal, (progress[c.id] ?? 0) + c.progress(result));
-    if (progress[c.id] >= c.goal) {
-      done.push(c.id);
-      challenges.push({ id: c.id, coins: c.coins });
-    }
-  }
-  const challengeCoins = challenges.reduce((sum, c) => sum + c.coins, 0);
+  const { daily, challenges, coins: challengeCoins } = advanceDaily(profile, day, (c) => c.progress(result));
   const weekly = advanceWeekly(
     profile,
     { game: 'ludo', won: result.won, captures: result.captures, pawnsHome: result.pawnsHome, online: result.online },
@@ -569,7 +630,7 @@ export function recordGame(profile: Profile, result: GameResult, day: string): {
     stats: s,
     xp: profile.xp + xp,
     coins: profile.coins + rewardCoins + challengeCoins + weekly.coins,
-    daily: { day, progress, done },
+    daily,
     weekly: weekly.weekly,
     rewarded: [...profile.rewarded, result.gameId].slice(-MAX_REWARDED),
   };
@@ -582,7 +643,7 @@ export function recordGame(profile: Profile, result: GameResult, day: string): {
   });
 }
 
-/** XP for a game of draughts or awalé; they have no coin reward of their own, only weekly quests. */
+/** XP for a game of draughts or awalé; they have no coin reward of their own, only challenges and weekly quests. */
 export const DRAUGHTS_XP = { perGame: 20, perWin: 30 } as const;
 
 /** Applies a finished game of draughts (or awalé) to the profile; returns null if this game was already counted. */
@@ -593,15 +654,18 @@ export function recordDraughtsGame(
 ): { profile: Profile; summary: ProgressSummary } | null {
   if (profile.rewarded.includes(game.gameId)) return null;
   const xp = DRAUGHTS_XP.perGame + (game.won ? DRAUGHTS_XP.perWin : 0);
-  const weekly = advanceWeekly(profile, { game: game.kind ?? 'dames', won: game.won, captures: game.captures, pawnsHome: 0, online: game.online }, day);
+  const activity: Activity = { game: game.kind ?? 'dames', won: game.won, captures: game.captures, pawnsHome: 0, online: game.online };
+  const { daily, challenges, coins: challengeCoins } = advanceDaily(profile, day, (c) => c.anyGame?.(activity) ?? 0);
+  const weekly = advanceWeekly(profile, activity, day);
   const after: Profile = {
     ...profile,
     xp: profile.xp + xp,
-    coins: profile.coins + weekly.coins,
+    coins: profile.coins + challengeCoins + weekly.coins,
+    daily,
     weekly: weekly.weekly,
     rewarded: [...profile.rewarded, game.gameId].slice(-MAX_REWARDED),
   };
-  return settle(profile, after, { coins: weekly.coins, xp, reward: null, challenges: [], quests: weekly.quests });
+  return settle(profile, after, { coins: challengeCoins + weekly.coins, xp, reward: null, challenges, quests: weekly.quests });
 }
 
 export const TUTORIAL_XP = 50;

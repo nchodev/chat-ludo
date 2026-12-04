@@ -35,6 +35,8 @@ export default function AnnouncementsPage() {
   const { data, error, loading, reload } = useAdminData<AnnouncementsView>('/admin/announcements');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [titleEn, setTitleEn] = useState('');
+  const [bodyEn, setBodyEn] = useState('');
   const [url, setUrl] = useState('');
   const [push, setPush] = useState(true);
   const [confirm, setConfirm] = useState(false);
@@ -53,10 +55,12 @@ export default function AnnouncementsPage() {
     setBusy(true);
     setSendError(null);
     try {
-      await adminApi('/admin/announcements', { title, body, url, push });
+      await adminApi('/admin/announcements', { title, body, titleEn, bodyEn, url, push });
       setConfirm(false);
       setTitle('');
       setBody('');
+      setTitleEn('');
+      setBodyEn('');
       setUrl('');
       setSent(true);
       setTimeout(() => setSent(false), 3000);
@@ -109,6 +113,18 @@ export default function AnnouncementsPage() {
           />
           <span className="mt-1 block text-right text-[12px] text-muted tabular-nums">{body.length} / 400</span>
         </label>
+        <details className="rounded-2xl border border-white/10 p-3">
+          <summary className="cursor-pointer text-[14px] font-medium">Version anglaise (facultatif)</summary>
+          <p className="mt-1 text-[12.5px] text-muted">Montrée aux joueurs dont l’app est en anglais ; sans elle, ils voient le texte français.</p>
+          <label className="mt-3 block">
+            <span className="label">Title</span>
+            <input className="field" maxLength={80} value={titleEn} onChange={(e) => setTitleEn(e.target.value)} placeholder="Ludo tournament on Saturday at 8 pm" />
+          </label>
+          <label className="mt-3 block">
+            <span className="label">Message</span>
+            <textarea className="field min-h-24 py-3" maxLength={400} value={bodyEn} onChange={(e) => setBodyEn(e.target.value)} />
+          </label>
+        </details>
         <div className="grid gap-4 sm:grid-cols-2">
           <label>
             <span className="label">Page ouverte au toucher</span>

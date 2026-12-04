@@ -11,6 +11,7 @@ import { Icon } from '@/components/Icons';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { ListRow, RowIcon, SectionTitle } from '@/components/MobileList';
 import { Sheet } from '@/components/Sheet';
+import { api } from '@/lib/api';
 import { useAppearance } from '@/lib/appearance';
 import { useLang } from '@/lib/i18n';
 import { getSessionToken, logout, useProfile } from '@/lib/profile';
@@ -116,6 +117,62 @@ function NotificationsRow() {
         }
       />
       {error && <p className="px-5 pb-3 text-[13px] text-[#f15c6d]">{error}</p>}
+      {status === 'on' && <ReminderRows />}
+    </>
+  );
+}
+
+interface ReminderPrefs {
+  daily: boolean;
+  friends: boolean;
+}
+
+/** Which reminders the player wants on their phone, once notifications are on. */
+function ReminderRows() {
+  const { t } = useLang();
+  const [prefs, setPrefs] = useState<ReminderPrefs | null>(null);
+  useEffect(() => {
+    const token = getSessionToken();
+    if (token) void api<ReminderPrefs>('/push/prefs', { token }).then(setPrefs).catch(() => {});
+  }, []);
+
+  const toggle = (key: keyof ReminderPrefs) => {
+    const token = getSessionToken();
+    if (!token || !prefs) return;
+    const next = { ...prefs, [key]: !prefs[key] };
+    setPrefs(next);
+    api<ReminderPrefs>('/push/prefs', { token, body: { [key]: next[key] } })
+      .then(setPrefs)
+      .catch(() => setPrefs(prefs));
+  };
+
+  const rows: { key: keyof ReminderPrefs; icon: ReactNode; color: string; title: string; subtitle: string }[] = [
+    {
+      key: 'daily',
+      icon: <Icon.Target size={22} />,
+      color: '#ff7a45',
+      title: t('Défis du jour', 'Daily challenges'),
+      subtitle: t('Un rappel par jour, en fin de journée', 'One reminder a day, in the evening'),
+    },
+    {
+      key: 'friends',
+      icon: <Icon.Groups size={22} />,
+      color: '#25d366',
+      title: t('Amis en ligne', 'Friends online'),
+      subtitle: t('Quand un ami ouvre l’app', 'When a friend opens the app'),
+    },
+  ];
+  return (
+    <>
+      {rows.map((row) => (
+        <ListRow
+          key={row.key}
+          leading={<RowIcon color={row.color}>{row.icon}</RowIcon>}
+          title={row.title}
+          subtitle={row.subtitle}
+          trailing={<Switch on={!!prefs?.[row.key]} label={row.title} disabled={!prefs} onChange={() => toggle(row.key)} />}
+        />
+      ))}
     </>
   );
 }

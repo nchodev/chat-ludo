@@ -37,6 +37,7 @@ export const LEDGER_REASON: Record<string, string> = {
   referral_deposit: 'Bonus parrainage (1er dépôt filleul)',
   referral_welcome: 'Bonus de bienvenue (1er dépôt)',
   tournament: 'Tournoi',
+  season: 'Récompense de saison (classement)',
   deposit: 'Dépôt Mobile Money',
   withdrawal: 'Retrait Mobile Money',
   withdrawal_refund: 'Retrait refusé (remboursé)',
