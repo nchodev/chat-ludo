@@ -1,12 +1,13 @@
 # HTTPS front door: certificates are issued and renewed automatically (Let's Encrypt).
 # Domains come from .env (WEB_DOMAIN, API_DOMAIN, ADMIN_DOMAIN).
+# LuChat's containers are named luchat-*: other projects on the shared `proxy` network may have a `web` too.
 {
 	email {$ACME_EMAIL}
 }
 
 {$WEB_DOMAIN} {
 	encode zstd gzip
-	reverse_proxy web:3000
+	reverse_proxy luchat-web:3000
 }
 
 www.{$WEB_DOMAIN} {
@@ -15,12 +16,16 @@ www.{$WEB_DOMAIN} {
 
 {$API_DOMAIN} {
 	encode zstd gzip
-	reverse_proxy server:4000
+	reverse_proxy luchat-server:4000
 }
 
 {$ADMIN_DOMAIN} {
 	@outside not remote_ip {$ADMIN_ALLOWED_IPS}
 	respond @outside 403
 	encode zstd gzip
-	reverse_proxy admin:3001
+	reverse_proxy luchat-admin:3001
 }
+
+# Other projects of the server, each in its own folder and containers: one file per site in
+# /srv/caddy-sites on the server (see deploy/AUTRES-APPS.md). Nothing there: nothing is imported.
+import /etc/caddy/sites/*.caddy

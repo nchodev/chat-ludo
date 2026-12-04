@@ -15,12 +15,17 @@ services:
       ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:-0.0.0.0/0 ::/0}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Sites of the server's other projects (one .caddy file each), kept outside this repository.
+      - ${CADDY_SITES_DIR:-/srv/caddy-sites}:/etc/caddy/sites:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:
       - web
       - server
       - admin
+    networks:
+      - default
+      - proxy
     restart: unless-stopped
 
   server:
@@ -36,6 +41,10 @@ services:
       - ludo-data:/data
     expose:
       - "4000"
+    networks:
+      default:
+        aliases:
+          - luchat-server
     restart: unless-stopped
 
   web:
@@ -48,6 +57,10 @@ services:
       - "3000"
     depends_on:
       - server
+    networks:
+      default:
+        aliases:
+          - luchat-web
     restart: unless-stopped
 
   admin:
@@ -60,7 +73,17 @@ services:
       - "3001"
     depends_on:
       - server
+    networks:
+      default:
+        aliases:
+          - luchat-admin
     restart: unless-stopped
+
+# `proxy` is shared with the server's other projects: Caddy reaches their containers through it.
+# Created here if missing; the other projects join it as an external network.
+networks:
+  proxy:
+    name: proxy
 
 volumes:
   ludo-data:
