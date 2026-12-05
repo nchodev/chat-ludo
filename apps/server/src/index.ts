@@ -47,6 +47,7 @@ import {
   notAdultConfirmed,
   onCoinsMoved,
   openPot,
+  refundOpenCalaoBets,
   refundOpenPots,
 } from './db';
 import { setNotificationTransport, notify } from './notify';
@@ -56,6 +57,7 @@ import { playerCameOnline, playerWentOffline, setReminderTransport, startDailyRe
 import { sendPush } from './push';
 import { loadPaymentSettings, settleStaleDeposits } from './payments';
 import { Matchmaker } from './matchmaking';
+import { CalaoError, CalaoGame, loadCalaoSettings } from './calao';
 import { RoomError, RoomManager, type Room } from './rooms';
 import { DuelManager, DuelQueue, DuelRoomError, type DuelRoom } from './duel-rooms';
 import { RateLimiter, cleanText, clientIp } from './security';
@@ -67,6 +69,8 @@ interface SocketData {
   /** Room of a two-player board game (draughts, awalé), independent from the Ludo one. */
   dcode?: string;
   dtoken?: string;
+  /** Signed-in player watching Calao, who can bet. */
+  calao?: { userId: number; name: string } | null;
 }
 
 type LudoSocket = Socket<ClientToServerEvents, ServerToClientEvents, object, SocketData>;
@@ -155,11 +159,32 @@ function throttle(socket: LudoSocket) {
 loadStakeSettings();
 loadGameSettings();
 loadPaymentSettings();
+loadCalaoSettings();
 
 /** Refuses to start a new game of a game the admins switched off. */
 function assertGameOpen(game: GameId) {
   const reason = gameClosedReason(game);
   if (reason) throw new RoomError(reason);
+}
+
+const CALAO_ROOM = 'calao';
+const calao = new CalaoGame({
+  round: (view) => io.to(CALAO_ROOM).emit('calao:round', view),
+  bets: (roundId, bets) => io.to(CALAO_ROOM).emit('calao:bets', { roundId, bets }),
+});
+
+/** Runs a Calao action of the signed-in watcher, answering its error in the ack. */
+function calaoAction<T extends object>(socket: LudoSocket, ack: unknown, run: (player: { userId: number; name: string }) => T) {
+  const reply = typeof ack === 'function' ? (ack as (res: unknown) => void) : () => {};
+  const player = socket.data.calao;
+  if (!player) return reply({ ok: false, error: 'Connecte-toi pour miser.' });
+  try {
+    reply({ ok: true, ...run(player) });
+  } catch (err) {
+    if (err instanceof CalaoError) return reply({ ok: false, error: err.message });
+    console.error('Calao', err);
+    reply({ ok: false, error: 'Action impossible pour le moment.' });
+  }
 }
 
 const rooms = new RoomManager(broadcast, broadcastReaction);
@@ -254,6 +279,15 @@ function walletNotice(reason: string, amount: string): (NewNotification & { kind
         bodyEn: 'The game was left before the end on the phone it was played on.',
         url: '/portefeuille',
       };
+    case 'calao_refund':
+      return {
+        kind: 'game',
+        title: `${amount} remboursés`,
+        body: 'La manche de Calao a été interrompue : ta mise t’a été rendue.',
+        titleEn: `${amount} refunded`,
+        bodyEn: 'The Calao round was cut short: your stake was returned.',
+        url: '/portefeuille',
+      };
     case 'deposit':
       return {
         kind: 'wallet',
@@ -288,8 +322,11 @@ function walletNotice(reason: string, amount: string): (NewNotification & { kind
 
 // Players staking on someone else's phone see each debit, prize and refund on their own app.
 onCoinsMoved(({ userId, currency, delta, reason }) => {
-  if (reason !== 'stake' && !walletNotice(reason, '')) return;
+  const calaoMove = reason === 'calao_bet' || reason === 'calao_win' || reason === 'calao_cancel';
+  if (reason !== 'stake' && !calaoMove && !walletNotice(reason, '')) return;
   io.to(userRoom(userId)).emit('wallet:changed', { currency, delta, reason: reason as WalletChange['reason'], balance: getWallet(userId) });
+  // Calao bets are played live on the screen showing them: the balance updates, nothing more.
+  if (calaoMove) return;
   const amount = `${Math.abs(delta)} ${CURRENCY_LABEL[currency]}`;
   const notice = walletNotice(reason, amount);
   if (notice) {
@@ -428,7 +465,7 @@ registerAdminRoutes({
       const member = room && socket.data.token ? room.members.get(socket.data.token) : undefined;
       const droom = socket.data.dcode ? draughts.get(socket.data.dcode) : undefined;
       const dmember = droom && socket.data.dtoken ? droom.members.get(socket.data.dtoken) : undefined;
-      if (chatUsers.get(socket.id) === userId || member?.userId === userId || dmember?.userId === userId) {
+      if (chatUsers.get(socket.id) === userId || member?.userId === userId || dmember?.userId === userId || socket.data.calao?.userId === userId) {
         if (room) socket.emit('room:closed', reason);
         if (droom) socket.emit('draughts:closed', reason);
         socket.disconnect(true);
@@ -436,6 +473,7 @@ registerAdminRoutes({
     }
   },
   isOnline: (userId) => openConnections.has(userId),
+  calaoLive: () => calao.live(),
   liveByGame: () => ({
     ludo: { playing: rooms.all().filter((r) => r.game && r.game.phase !== 'over').length, searching: matchmaker.waiting() },
     ...(Object.fromEntries(
@@ -1064,6 +1102,32 @@ io.on('connection', (socket: LudoSocket) => {
   });
   socket.on('draughts:unqueue', () => draughtsQueue.leave(socket.id));
 
+  socket.on('calao:join', (payload, ack) => {
+    if (typeof ack !== 'function') return;
+    const { userId, name } = account(payload?.auth);
+    socket.data.calao = userId && name ? { userId, name } : null;
+    void socket.join(CALAO_ROOM);
+    // Balance updates of the account reach this screen even before the chat signs in.
+    if (userId) void socket.join(userRoom(userId));
+    ack({ ok: true, round: calao.view(), me: name ?? null });
+  });
+  socket.on('calao:leave', () => {
+    void socket.leave(CALAO_ROOM);
+  });
+  socket.on('calao:bet', (payload, ack) =>
+    calaoAction(socket, ack, ({ userId, name }) => {
+      calao.bet(userId, name, { slot: payload?.slot, stake: payload?.stake, auto: payload?.auto });
+      return {};
+    }),
+  );
+  socket.on('calao:cancel', (payload, ack) =>
+    calaoAction(socket, ack, ({ userId }) => {
+      calao.cancel(userId, payload?.slot);
+      return {};
+    }),
+  );
+  socket.on('calao:cashout', (payload, ack) => calaoAction(socket, ack, ({ userId }) => calao.cashOut(userId, payload?.slot)));
+
   socket.on('disconnect', () => {
     forgetOrigin(socket.id);
     localVerified.delete(socket.id);
@@ -1095,6 +1159,9 @@ const resumed = rooms.all().length + draughts.all().length;
 if (resumed) console.log(`${resumed} salon(s) repris après le redémarrage`);
 const refunded = refundOpenPots(resumedPots);
 if (refunded) console.log(`${refunded} cagnotte(s) de parties interrompues remboursée(s)`);
+const calaoRefunded = refundOpenCalaoBets();
+if (calaoRefunded) console.log(`${calaoRefunded} mise(s) Calao d’une manche interrompue remboursée(s)`);
+calao.start();
 setInterval(deleteExpiredSessions, 60 * 60_000);
 void settleStaleDeposits();
 startDailyReminders();

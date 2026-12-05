@@ -10,11 +10,14 @@ import {
   setStakeConfig,
   stakeConfig,
   validateReferralSettings,
+  validateCalaoConfig,
   validateStakeConfig,
+  type CalaoPhase,
   type GameId,
   type StakeConfig,
 } from '@ludo/engine';
 import { gameAvailability, setGameEnabled } from './games';
+import { calaoConfig, saveCalaoConfig } from './calao';
 import { HttpError, bearer, ip, limit, moderateMessage, registerRoutes, type Handler } from './api';
 import * as db from './db';
 import { EMAIL_RE, checkNewAdminPassword, checkNewPlayerPassword, dummyHash, hashPassword, verifyPassword } from './passwords';
@@ -80,7 +83,11 @@ export interface AdminRuntime {
   /** A game was switched off: stops the searches for it (games in progress finish normally). */
   gameDisabled(game: GameId): void;
   premiumDisabled(): void;
+  /** The Calao round in progress: its phase and the bets in the air. */
+  calaoLive(): { phase: CalaoPhase; bets: number; staked: number };
 }
+
+const DAY_MS = 24 * 60 * 60_000;
 
 const loginLimiter = new RateLimiter(8, 15 * 60_000);
 
@@ -597,7 +604,35 @@ export function registerAdminRoutes(runtime: AdminRuntime) {
       return next;
     },
 
-    'GET /api/games': () => gameAvailability(),
+    'GET /api/games': () => ({ ...gameAvailability(), calao: calaoConfig().enabled && stakeConfig().premiumEnabled }),
+
+    'GET /api/admin/calao': (req) => {
+      requireAdmin(req);
+      const now = Date.now();
+      return {
+        config: calaoConfig(),
+        premiumEnabled: stakeConfig().premiumEnabled,
+        live: runtime.calaoLive(),
+        stats: { day: db.calaoStats(now - DAY_MS), week: db.calaoStats(now - 7 * DAY_MS), all: db.calaoStats(0) },
+        rounds: db.recentCalaoRounds(30),
+      };
+    },
+
+    'POST /api/admin/calao': (req, body) => {
+      const admin = requireAdmin(req);
+      const before = calaoConfig();
+      const next = validateCalaoConfig({ ...before, ...body });
+      if (typeof next === 'string') throw new HttpError(400, next);
+      saveCalaoConfig(next);
+      db.logAdminAction(admin.id, 'settings.calao', 'settings', {
+        enabled: [before.enabled, next.enabled],
+        minBet: [before.minBet, next.minBet],
+        maxBet: [before.maxBet, next.maxBet],
+        maxPayout: [before.maxPayout, next.maxPayout],
+        houseEdge: [before.houseEdge, next.houseEdge],
+      });
+      return { config: next };
+    },
 
     'GET /api/admin/games': (req) => {
       requireAdmin(req);

@@ -9,8 +9,16 @@ import { tr } from './i18n';
  * Games offered in the app. Add an entry here (and its cover in `GameCover`) to list a new one.
  * Texts are getters, so they come in the current language each time they are read.
  */
+/** Games of the catalog: the board games, and Calao (bets against the platform, no rooms). */
+export type CatalogId = GameId | 'calao';
+
+/** Which games can be started; Calao is off when the admins paused it or Premium is closed. */
+export type CatalogAvailability = GameAvailability & { calao: boolean };
+
+const ALL_ON: CatalogAvailability = { ...ALL_GAMES_ON, calao: true };
+
 export interface GameEntry {
-  id: GameId;
+  id: CatalogId;
   name: string;
   tagline: string;
   /** One line for the compact catalog card. */
@@ -84,6 +92,26 @@ export const GAMES: GameEntry[] = [
       return tr(['En ligne', 'Avec mise', 'Sur cet écran', 'Contre l’ordi'], ['Online', 'With stakes', 'On this screen', 'Against the computer']);
     },
   },
+  {
+    id: 'calao',
+    name: 'Calao',
+    get short() {
+      return tr('Encaisse avant qu’il s’envole', 'Cash out before it flies away');
+    },
+    get tagline() {
+      return tr(
+        'Le calao décolle et le multiplicateur grimpe : encaisse ta mise Premium avant qu’il s’envole.',
+        'The hornbill takes off and the multiplier climbs: cash out your Premium stake before it flies away.',
+      );
+    },
+    href: '/calao',
+    get players() {
+      return tr('Premium · 18+', 'Premium · 18+');
+    },
+    get tags() {
+      return tr(['En direct', 'Premium'], ['Live', 'Premium']);
+    },
+  },
 ];
 
 /** Page of the online room `code` of `game`. */
@@ -93,7 +121,7 @@ export function gameRoomPath(game: GameId, code: string) {
 
 /* The admins can switch a game off; the app asks the server again at most this often. */
 const REFRESH_MS = 30_000;
-let availability: GameAvailability = ALL_GAMES_ON;
+let availability: CatalogAvailability = ALL_ON;
 let fetchedAt = 0;
 let pending: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -102,7 +130,7 @@ function refreshAvailability() {
   if (pending || Date.now() - fetchedAt < REFRESH_MS) return;
   pending = api<unknown>('/games')
     .then((raw) => {
-      availability = sanitizeGameAvailability(raw);
+      availability = { ...sanitizeGameAvailability(raw), calao: (raw as { calao?: unknown } | null)?.calao !== false };
       fetchedAt = Date.now();
       listeners.forEach((l) => l());
     })
@@ -118,8 +146,8 @@ const subscribe = (listener: () => void) => {
 };
 
 /** Which games players can start right now (all of them until the server says otherwise). */
-export function useGameAvailability(): GameAvailability {
-  const value = useSyncExternalStore(subscribe, () => availability, () => ALL_GAMES_ON);
+export function useGameAvailability(): CatalogAvailability {
+  const value = useSyncExternalStore(subscribe, () => availability, () => ALL_ON);
   useEffect(refreshAvailability, []);
   return value;
 }

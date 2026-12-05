@@ -370,3 +370,60 @@ html[data-app-locked] body > :not(#app-lock) {
 html[data-app-locked] body {
   background: #0b141a;
 }
+
+/* Calao: wing beat of the flying hornbill, clouds drifting while it flies, its last glide off screen. */
+@keyframes calao-flap {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(-0.55);
+  }
+}
+.calao-wing {
+  transform-box: fill-box;
+  transform-origin: 50% 85%;
+  animation: calao-flap 0.42s ease-in-out infinite;
+}
+.calao-perched .calao-wing {
+  animation: none;
+}
+@keyframes calao-drift {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+.calao-clouds {
+  transform-box: fill-box;
+  animation: calao-drift 40s linear infinite;
+  animation-play-state: paused;
+}
+.calao-flying .calao-clouds {
+  animation-play-state: running;
+}
+@keyframes calao-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.calao-pop {
+  animation: calao-pop 0.35s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .calao-wing,
+  .calao-clouds {
+    animation: none;
+  }
+}

@@ -78,6 +78,22 @@ function vibrate(pattern: number | number[]) {
 }
 
 export const sfx = {
+  /** Calao takes off: a rising whoosh. */
+  calaoTakeOff() {
+    noise(0.5, { gain: 0.08, freq: 700, q: 0.7 });
+    tone(220, 0.5, { type: 'sine', gain: 0.07, slideTo: 660 });
+  },
+  /** Calao cash-out: a bright coin chime. */
+  calaoCashOut() {
+    tone(988, 0.12, { type: 'triangle', gain: 0.1 });
+    tone(1319, 0.22, { type: 'triangle', gain: 0.1, delay: 0.08 });
+    vibrate(40);
+  },
+  /** The hornbill flies off: a falling call. */
+  calaoFlyAway() {
+    tone(740, 0.35, { type: 'sawtooth', gain: 0.04, slideTo: 180 });
+    noise(0.25, { gain: 0.05, freq: 500, q: 1 });
+  },
   roll() {
     for (let i = 0; i < 5; i++) tone(180 + Math.random() * 220, 0.05, { type: 'square', gain: 0.05, delay: i * 0.07 });
     vibrate(30);

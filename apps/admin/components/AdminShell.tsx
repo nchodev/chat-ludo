@@ -26,6 +26,7 @@ const NAV = [
   { href: '/assistance', label: 'Assistance', icon: Icon.Support },
   { href: '/signalements', label: 'Signalements', icon: Icon.Flag },
   { href: '/jeux', label: 'Jeux', icon: Icon.Casino },
+  { href: '/calao', label: 'Calao', icon: Icon.Trophy },
   { href: '/reglages', label: 'Réglages des mises', icon: Icon.Tune },
   { href: '/admins', label: 'Administrateurs', icon: Icon.Shield },
   { href: '/journal', label: 'Journal', icon: Icon.History },

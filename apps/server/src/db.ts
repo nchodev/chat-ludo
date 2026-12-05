@@ -3146,3 +3146,167 @@ export function seasonRewardsOf(userId: number): { game: GameId; season: string;
     .prepare('SELECT game, season, league FROM season_rewards WHERE user_id = ? ORDER BY season DESC, game')
     .all(userId) as unknown as { game: GameId; season: string; league: string }[];
 }
+
+// ---------------------------------------------------------------------------------------------
+// Calao: Premium bets against the platform, one row per bet (see calao.ts).
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS calao_bets (
+    id TEXT PRIMARY KEY,
+    round_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users (id),
+    stake INTEGER NOT NULL CHECK (stake > 0),
+    status TEXT NOT NULL CHECK (status IN ('open', 'won', 'lost', 'refunded')),
+    cashed_at REAL,
+    payout INTEGER,
+    created_at INTEGER NOT NULL,
+    closed_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS calao_bets_round ON calao_bets (round_id);
+  CREATE INDEX IF NOT EXISTS calao_bets_open ON calao_bets (status) WHERE status = 'open';
+  CREATE INDEX IF NOT EXISTS calao_bets_closed ON calao_bets (closed_at);
+  CREATE TABLE IF NOT EXISTS calao_rounds (
+    id TEXT PRIMARY KEY,
+    crash REAL NOT NULL,
+    commit_hash TEXT NOT NULL,
+    seed TEXT NOT NULL,
+    house_edge REAL NOT NULL,
+    ended_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS calao_rounds_ended ON calao_rounds (ended_at DESC);
+`);
+
+/** Calao wins cashed out below this don't count towards freeing a locked Premium bonus. */
+export const CALAO_WAGER_MIN_MULTIPLIER = 1.5;
+
+/** The platform's side of a Calao bet, kept apart from the commissions of staked games. */
+function bookCalaoHouse(delta: number, betId: string) {
+  if (delta === 0) return;
+  db.prepare("INSERT INTO coin_ledger (user_id, currency, delta, reason, ref, created_at) VALUES (NULL, 'premium', ?, 'calao_house', ?, ?)").run(
+    delta,
+    betId,
+    Date.now(),
+  );
+}
+
+/** Takes a Calao stake from the player's Premium balance; returns an error message, or null once taken. */
+export function placeCalaoBet(betId: string, roundId: string, userId: number, stake: number): string | null {
+  if (!stakeConfig().premiumEnabled) return PREMIUM_CLOSED;
+  if (notAdultConfirmed([userId]).length) return ADULT_REQUIRED;
+  try {
+    return inTransaction(() => {
+      if (getWallet(userId).premium < stake) return 'Solde Premium insuffisant.';
+      moveCoins(userId, 'premium', -stake, 'calao_bet', betId);
+      db.prepare("INSERT INTO calao_bets (id, round_id, user_id, stake, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)").run(
+        betId,
+        roundId,
+        userId,
+        stake,
+        Date.now(),
+      );
+      return null;
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Solde insuffisant') return 'Solde Premium insuffisant.';
+    throw err;
+  }
+}
+
+interface CalaoBetRow {
+  id: string;
+  user_id: number;
+  stake: number;
+  status: string;
+}
+
+const openCalaoBet = (betId: string) =>
+  db.prepare("SELECT id, user_id, stake, status FROM calao_bets WHERE id = ? AND status = 'open'").get(betId) as CalaoBetRow | undefined;
+
+/** Pays a bet cashed out at `multiplier`. False if it was already closed. */
+export function winCalaoBet(betId: string, multiplier: number, payout: number): boolean {
+  return inTransaction(() => {
+    const bet = openCalaoBet(betId);
+    if (!bet) return false;
+    moveCoins(bet.user_id, 'premium', payout, 'calao_win', betId);
+    // A near-certain cash-out would free a bonus almost for nothing: only those from ×1.50 count.
+    if (multiplier >= CALAO_WAGER_MIN_MULTIPLIER) countWager(bet.user_id, bet.stake);
+    bookCalaoHouse(bet.stake - payout, betId);
+    db.prepare("UPDATE calao_bets SET status = 'won', cashed_at = ?, payout = ?, closed_at = ? WHERE id = ?").run(multiplier, payout, Date.now(), betId);
+    return true;
+  });
+}
+
+/** Closes a round: every bet still in the air is lost, and the round is kept for the fairness check. */
+export function closeCalaoRound(round: { id: string; crash: number; commit: string; seed: string; houseEdge: number }) {
+  inTransaction(() => {
+    const now = Date.now();
+    const open = db.prepare("SELECT id, user_id, stake, status FROM calao_bets WHERE round_id = ? AND status = 'open'").all(round.id) as unknown as CalaoBetRow[];
+    for (const bet of open) {
+      countWager(bet.user_id, bet.stake);
+      bookCalaoHouse(bet.stake, bet.id);
+      db.prepare("UPDATE calao_bets SET status = 'lost', closed_at = ? WHERE id = ?").run(now, bet.id);
+    }
+    db.prepare('INSERT OR REPLACE INTO calao_rounds (id, crash, commit_hash, seed, house_edge, ended_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      round.id,
+      round.crash,
+      round.commit,
+      round.seed,
+      round.houseEdge,
+      now,
+    );
+  });
+}
+
+/** Gives a stake back: taken back before take-off, or its round was cut short by a restart. */
+export function refundCalaoBet(betId: string, reason: 'calao_cancel' | 'calao_refund' = 'calao_refund'): boolean {
+  return inTransaction(() => {
+    const bet = openCalaoBet(betId);
+    if (!bet) return false;
+    moveCoins(bet.user_id, 'premium', bet.stake, reason, betId);
+    db.prepare("UPDATE calao_bets SET status = 'refunded', closed_at = ? WHERE id = ?").run(Date.now(), betId);
+    return true;
+  });
+}
+
+/** Bets left in the air by a restart; returns how many were given back. */
+export function refundOpenCalaoBets(): number {
+  const open = db.prepare("SELECT id FROM calao_bets WHERE status = 'open'").all() as { id: string }[];
+  return open.filter(({ id }) => refundCalaoBet(id)).length;
+}
+
+/** Latest finished rounds, most recent first. */
+export function recentCalaoRounds(limit = 20): { id: string; crash: number; commit: string; seed: string; houseEdge: number }[] {
+  return db
+    .prepare('SELECT id, crash, commit_hash AS "commit", seed, house_edge AS houseEdge FROM calao_rounds ORDER BY ended_at DESC LIMIT ?')
+    .all(limit) as unknown as { id: string; crash: number; commit: string; seed: string; houseEdge: number }[];
+}
+
+export interface CalaoStats {
+  rounds: number;
+  bets: number;
+  players: number;
+  wagered: number;
+  paid: number;
+  /** Stakes kept minus winnings paid above the stakes: the platform's result. */
+  house: number;
+  biggestWin: { username: string; payout: number; multiplier: number } | null;
+}
+
+/** Calao figures since `since` (bets taken back are left out). */
+export function calaoStats(since: number): CalaoStats {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS bets, COUNT(DISTINCT user_id) AS players, COALESCE(SUM(stake), 0) AS wagered,
+              COALESCE(SUM(payout), 0) AS paid
+       FROM calao_bets WHERE status IN ('won', 'lost') AND closed_at > ?`,
+    )
+    .get(since) as { bets: number; players: number; wagered: number; paid: number };
+  const rounds = (db.prepare('SELECT COUNT(*) AS n FROM calao_rounds WHERE ended_at > ?').get(since) as { n: number }).n;
+  const best = db
+    .prepare(
+      `SELECT u.username, b.payout, b.cashed_at AS multiplier FROM calao_bets b JOIN users u ON u.id = b.user_id
+       WHERE b.status = 'won' AND b.closed_at > ? ORDER BY b.payout DESC LIMIT 1`,
+    )
+    .get(since) as { username: string; payout: number; multiplier: number } | undefined;
+  return { rounds, ...row, house: row.wagered - row.paid, biggestWin: best ?? null };
+}

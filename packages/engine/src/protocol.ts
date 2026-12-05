@@ -3,6 +3,7 @@ import { COLORS, type Color } from './constants';
 import type { DuelGame, DuelMovePayload, DuelQueueStatus, DuelRoomView } from './duel';
 import { GAME_IDS, type GameId } from './games';
 import type { FairDice } from './fair';
+import type { CalaoBetRequest, CalaoBetView, CalaoRoundView } from './calao';
 import { DEFAULT_RULES, type GameState, type Rules } from './game';
 import type { ProgressSummary } from './progress';
 import type { DuelReactionMessage, ReactionMessage } from './reactions';
@@ -62,7 +63,21 @@ export interface WalletChange {
   currency: 'free' | 'premium';
   delta: number;
   /** `withdrawal_paid` moves no coins (they left at the request): the money was sent on Wave. */
-  reason: 'stake' | 'prize' | 'refund' | 'forfeit' | 'admin' | 'deposit' | 'referral_deposit' | 'referral_welcome' | 'withdrawal_refund' | 'withdrawal_paid';
+  reason:
+    | 'stake'
+    | 'prize'
+    | 'refund'
+    | 'forfeit'
+    | 'admin'
+    | 'deposit'
+    | 'referral_deposit'
+    | 'referral_welcome'
+    | 'withdrawal_refund'
+    | 'withdrawal_paid'
+    | 'calao_bet'
+    | 'calao_win'
+    | 'calao_cancel'
+    | 'calao_refund';
   balance: { free: number; premium: number };
   /** Why the platform team changed the balance (`admin`) or refused a withdrawal (`withdrawal_refund`). */
   note?: string;
@@ -75,6 +90,14 @@ export const LOCAL_CODE_TTL_MS = 5 * 60_000;
 export type Ack<T = object> = (res: ({ ok: true } & T) | { ok: false; error: string }) => void;
 
 export interface ClientToServerEvents {
+  /** Watches the Calao rounds; `auth` (a session token) is needed to bet. */
+  'calao:join': (payload: { auth?: string }, ack: Ack<{ round: CalaoRoundView; me: string | null }>) => void;
+  'calao:leave': () => void;
+  /** During the bets only. */
+  'calao:bet': (payload: CalaoBetRequest, ack: Ack) => void;
+  /** Takes a bet back before take-off. */
+  'calao:cancel': (payload: { slot: number }, ack: Ack) => void;
+  'calao:cashout': (payload: { slot: number }, ack: Ack<{ multiplier: number; payout: number }>) => void;
   /** `auth` is the account session token of a signed-in player. */
   'room:create': (
     payload: { name: string; rules?: Partial<Rules>; auth?: string; wager?: string | null },
@@ -431,6 +454,10 @@ export interface NotificationsView {
 }
 
 export interface ServerToClientEvents {
+  /** A Calao round changed phase (bets open, take-off, flown off). */
+  'calao:round': (round: CalaoRoundView) => void;
+  /** Bets of the current round changed. */
+  'calao:bets': (update: { roundId: string; bets: CalaoBetView[] }) => void;
   /** A new entry in the notification centre. */
   'notification:new': (notification: AppNotification) => void;
   'room:state': (room: RoomView) => void;

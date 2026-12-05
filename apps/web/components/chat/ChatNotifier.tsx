@@ -90,6 +90,8 @@ export function ChatNotifier() {
     };
     const onWallet = (change: WalletChange) => {
       void refreshProfile();
+      // Calao bets and cash-outs are shown live on the Calao screen itself.
+      if (change.reason === 'calao_bet' || change.reason === 'calao_win' || change.reason === 'calao_cancel') return;
       setWallet({ ...change, key: Date.now() });
       navigator.vibrate?.(change.delta > 0 ? 40 : [60, 40, 60]);
       // Other moves arrive as a notification of the bell too, which shows them (see onNotification).
@@ -248,6 +250,7 @@ function walletText({ currency, delta, reason, note, amount: sent }: WalletChang
   if (reason === 'stake') return { title: `Mise de ${amount} prélevée`, body: 'Ta mise est dans la cagnotte de la partie qui commence.' };
   if (reason === 'prize') return { title: `Tu as gagné ${amount} !`, body: 'La cagnotte de la partie a été créditée sur ton compte.' };
   if (reason === 'forfeit') return { title: `Mise de ${amount} perdue`, body: 'La partie a été quittée avant la fin sur le téléphone où elle se jouait.' };
+  if (reason === 'calao_refund') return { title: `${amount} remboursés`, body: 'La manche de Calao a été interrompue : ta mise t’a été rendue.' };
   return { title: `${amount} remboursés`, body: 'La partie n’a pas pu se terminer : ta mise t’a été rendue.' };
 }
 

@@ -7,6 +7,7 @@ import { useLang } from '@/lib/i18n';
 import { LudoLogo } from './LudoLogo';
 import { DraughtsLogo } from './draughts/DraughtsLogo';
 import { AwaleLogo } from './awale/AwaleLogo';
+import { CalaoLogo } from './calao/CalaoBird';
 
 function GameCover({ id }: { id: GameEntry['id'] }) {
   switch (id) {
@@ -26,6 +27,12 @@ function GameCover({ id }: { id: GameEntry['id'] }) {
       return (
         <div className="grid aspect-[4/3] place-items-center bg-gradient-to-br from-orange-700/45 via-amber-900/35 to-emerald-900/30">
           <AwaleLogo size={68} />
+        </div>
+      );
+    case 'calao':
+      return (
+        <div className="grid aspect-[4/3] place-items-center bg-gradient-to-b from-[#2a1145] via-[#8a2c5e]/80 to-[#f08a44]/70">
+          <CalaoLogo size={68} />
         </div>
       );
   }
