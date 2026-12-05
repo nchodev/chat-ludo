@@ -9,7 +9,7 @@ import {
   type CalaoBetView,
   type CalaoRoundView,
 } from '@ludo/engine';
-import { GemIcon } from '@/components/Coins';
+import { CoinIcon, GemIcon } from '@/components/Coins';
 import { formatMultiplier, serverClock } from '@/lib/calao';
 import { useLang } from '@/lib/i18n';
 import { sfx } from '@/lib/sound';
@@ -20,7 +20,12 @@ interface Props {
   slot: number;
   round: CalaoRoundView;
   offset: number;
-  me: string;
+  /** This panel's bet in the current round, if any. */
+  mine: CalaoBetView | undefined;
+  /** Whether new bets are taken (the admins can pause real bets; demo bets always are). */
+  open: boolean;
+  /** Demo coins instead of Premium ones. */
+  demo?: boolean;
   bet: (request: CalaoBetRequest) => Promise<Result>;
   cancel: (slot: number) => Promise<Result>;
   cashOut: (slot: number) => Promise<Result<{ multiplier: number; payout: number }>>;
@@ -61,7 +66,7 @@ function useLiveMultiplier(round: CalaoRoundView, offset: number): number {
 }
 
 /** One of the two bets a player can hold in a round: stake, automatic cash-out and the big button. */
-export function CalaoBetPanel({ slot, round, offset, me, bet, cancel, cashOut, gate, onError }: Props) {
+export function CalaoBetPanel({ slot, round, offset, mine, open, demo = false, bet, cancel, cashOut, gate, onError }: Props) {
   const { t } = useLang();
   const { minBet, maxBet, maxPayout } = round.limits;
   const [saved, setSaved] = useState<Saved>(() => ({ stake: Math.max(minBet, 500), autoOn: false, auto: 2 }));
@@ -71,7 +76,6 @@ export function CalaoBetPanel({ slot, round, offset, me, bet, cancel, cashOut, g
   const [queued, setQueued] = useState(false);
   const [busy, setBusy] = useState(false);
   const live = useLiveMultiplier(round, offset);
-  const mine: CalaoBetView | undefined = round.bets.find((b) => b.player === me && b.slot === slot);
 
   useEffect(() => {
     const s = loadSaved(slot, minBet);
@@ -122,13 +126,13 @@ export function CalaoBetPanel({ slot, round, offset, me, bet, cancel, cashOut, g
   // A bet asked for during the previous flight goes in as soon as bets open.
   const placedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!queued || round.phase !== 'betting' || !round.open || placedFor.current === round.id) return;
+    if (!queued || round.phase !== 'betting' || !open || placedFor.current === round.id) return;
     placedFor.current = round.id;
     setQueued(false);
     const req = request();
     if (req) void run(() => bet(req));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queued, round.phase, round.id, round.open]);
+  }, [queued, round.phase, round.id, open]);
 
   // Sound when this bet is cashed out, by hand or automatically.
   const cashedRef = useRef<string | null>(null);
@@ -178,7 +182,7 @@ export function CalaoBetPanel({ slot, round, offset, me, bet, cancel, cashOut, g
       className: 'bg-rose-500/80 text-white',
       onClick: () => setQueued(false),
     };
-  } else if (!round.open) {
+  } else if (!open) {
     button = { label: t('En pause', 'Paused'), className: 'bg-[#2a3942] text-[#8696a0]', disabled: true };
   } else if (round.phase === 'betting') {
     button = {
@@ -217,7 +221,7 @@ export function CalaoBetPanel({ slot, round, offset, me, bet, cancel, cashOut, g
               −
             </button>
             <label className="flex min-w-0 flex-1 items-center justify-center gap-1">
-              <GemIcon size={16} />
+              {demo ? <CoinIcon size={16} /> : <GemIcon size={16} />}
               <input
                 inputMode="numeric"
                 disabled={locked}

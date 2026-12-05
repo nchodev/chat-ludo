@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import type { CalaoPastRound } from '@ludo/engine';
 import { BackButton } from '@/components/BackButton';
-import { CoinBadge, GemIcon } from '@/components/Coins';
+import { CoinBadge, CoinIcon, GemIcon } from '@/components/Coins';
 import { Icon } from '@/components/Icons';
 import { Sheet } from '@/components/Sheet';
 import { useAdultGate } from '@/components/AdultNotice';
@@ -12,6 +12,7 @@ import { CalaoLogo, CalaoWordmark } from '@/components/calao/CalaoBird';
 import { CalaoBetPanel } from '@/components/calao/CalaoBetPanel';
 import { CalaoSky } from '@/components/calao/CalaoSky';
 import { crashTone, formatMultiplier, useCalao, verifyCalaoRound } from '@/lib/calao';
+import { CALAO_DEMO_COINS, useCalaoDemo } from '@/lib/calaoDemo';
 import { useLang } from '@/lib/i18n';
 import { useProfile } from '@/lib/profile';
 import { sfx } from '@/lib/sound';
@@ -119,6 +120,11 @@ export default function CalaoPage() {
   const { session, ready } = useProfile();
   const game = useCalao(session?.token);
   const { round, offset, me } = game;
+  const demoGame = useCalaoDemo(round, offset);
+  /** Demo coins to try the game; guests can only play this way. Real play once signed in, unless chosen. */
+  const [demoChosen, setDemoChosen] = useState<boolean | null>(null);
+  const demo = demoChosen ?? !session;
+  const canPlayReal = !!session && !!me;
   const { gate, notice } = useAdultGate();
   const [error, setError] = useState<string | null>(null);
   const [rules, setRules] = useState(false);
@@ -143,8 +149,10 @@ export default function CalaoPage() {
     if (round.phase === 'crashed') sfx.calaoFlyAway();
   }, [round]);
 
-  const bets = round?.bets ?? [];
-  const total = bets.reduce((sum, b) => sum + b.stake, 0);
+  // Demo bets are shown to their player only, on top of the real bets of the round.
+  const bets = [...(demo ? demoGame.bets : []), ...(round?.bets ?? [])];
+  const isMine = (b: { id: string; player: string }) => b.id.startsWith('demo-') || (!demo && b.player === me);
+  const total = (round?.bets ?? []).reduce((sum, b) => sum + b.stake, 0);
 
   return (
     <div className="min-h-dvh bg-[#0b141a] text-[#e9edef]">
@@ -181,18 +189,59 @@ export default function CalaoPage() {
 
         <CalaoSky round={round} offset={offset} />
 
-        {round && !round.open && (
+        {round && !round.open && !demo && (
           <p className="flex items-center gap-2 rounded-2xl bg-amber-500/10 px-3 py-2.5 text-[13.5px] text-amber-200">
             <Icon.Pause size={18} />
             {t('Calao est en pause : aucune nouvelle mise pour le moment.', 'Calao is paused: no new bets for now.')}
           </p>
         )}
 
-        {ready && !session ? (
+        {ready && (
+          <div className="flex items-center gap-2">
+            <div className="flex flex-1 rounded-full bg-[#1f2c33] p-1" role="tablist" aria-label={t('Mode de jeu', 'Game mode')}>
+              {[
+                { id: false, label: t('Premium', 'Premium'), icon: <GemIcon size={16} /> },
+                { id: true, label: t('Démo', 'Demo'), icon: <CoinIcon size={16} /> },
+              ].map((mode) => (
+                <button
+                  key={String(mode.id)}
+                  type="button"
+                  role="tab"
+                  aria-selected={demo === mode.id}
+                  onClick={() => setDemoChosen(mode.id)}
+                  className={`flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full text-[14px] font-semibold transition ${
+                    demo === mode.id ? 'bg-[#2a3942] text-[#e9edef]' : 'text-[#8696a0]'
+                  }`}
+                >
+                  {mode.icon}
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {demo && (
+          <section className="flex items-center gap-3 rounded-2xl bg-amber-400/10 px-3 py-2.5">
+            <CoinIcon size={26} />
+            <div className="min-w-0 flex-1">
+              <p className="text-[12.5px] text-amber-200/80">{t('Solde démo · pièces sans valeur', 'Demo balance · coins worth nothing')}</p>
+              <p className="text-[17px] font-bold tabular-nums">{demoGame.balance.toLocaleString('fr-FR')}</p>
+            </div>
+            {demoGame.balance < CALAO_DEMO_COINS && (
+              <button type="button" onClick={demoGame.refill} className="flex h-9 items-center gap-1.5 rounded-full bg-amber-400 px-3.5 text-[13.5px] font-semibold text-[#2b1400]">
+                <Icon.Refresh size={18} />
+                {t('Recharger', 'Top up')}
+              </button>
+            )}
+          </section>
+        )}
+
+        {!demo && ready && !session ? (
           <section className="flex flex-col items-center gap-3 rounded-3xl bg-[#1f2c33] p-5 text-center">
             <GemIcon size={34} />
             <p className="text-[14.5px] text-[#d1d7db]">
-              {t('Connecte-toi pour miser tes pièces Premium. Tu peux regarder les vols sans compte.', 'Sign in to bet your Premium coins. You can watch the flights without an account.')}
+              {t('Connecte-toi pour miser tes pièces Premium, ou essaie le jeu en mode démo.', 'Sign in to bet your Premium coins, or try the game in demo mode.')}
             </p>
             <Link href="/compte" className="flex h-11 items-center gap-2 rounded-full bg-[#00a884] px-6 text-[15px] font-semibold text-[#0b141a]">
               <Icon.Login size={20} />
@@ -201,18 +250,20 @@ export default function CalaoPage() {
           </section>
         ) : (
           round &&
-          me &&
+          (demo || canPlayReal) &&
           [0, 1].map((slot) => (
             <CalaoBetPanel
-              key={slot}
+              key={`${demo ? 'demo' : 'real'}-${slot}`}
               slot={slot}
               round={round}
               offset={offset}
-              me={me}
-              bet={game.bet}
-              cancel={game.cancel}
-              cashOut={game.cashOut}
-              gate={gate}
+              mine={demo ? demoGame.bets.find((b) => b.slot === slot) : round.bets.find((b) => b.player === me && b.slot === slot)}
+              open={demo || round.open}
+              demo={demo}
+              bet={demo ? demoGame.bet : game.bet}
+              cancel={demo ? demoGame.cancel : game.cancel}
+              cashOut={demo ? demoGame.cashOut : game.cashOut}
+              gate={demo ? (action) => action() : gate}
               onError={setError}
             />
           ))
@@ -235,7 +286,7 @@ export default function CalaoPage() {
                 return (
                   <li
                     key={b.id}
-                    className={`flex items-center gap-2 rounded-xl px-2 py-1.5 text-[13.5px] ${b.player === me ? 'bg-amber-400/10' : ''} ${
+                    className={`flex items-center gap-2 rounded-xl px-2 py-1.5 text-[13.5px] ${isMine(b) ? 'bg-amber-400/10' : ''} ${
                       b.cashedAt !== null ? 'text-emerald-200' : lost ? 'text-[#8696a0]' : ''
                     }`}
                   >
